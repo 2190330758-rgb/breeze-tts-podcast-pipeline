@@ -15,9 +15,12 @@
 set -e
 cd "$(dirname "$0")"
 
-# 仓库版新增：定稿参数统一从 ../config/voice.env 读（必须在拼 ARGS 之前，
-# 否则 TEMP 会取到下面的 0.7 兜底值，与 config 里的 0.6 不一致）
-if [ -f ../config/voice.env ]; then . ../config/voice.env; fi
+# 参数加载顺序（后者覆盖前者）：
+#   quality.env 物理阈值 / voice.env 兜底预设 / session.env 用户答案
+# 必须在拼 ARGS 之前 source，否则 TEMP 会取到下面的 0.7 兜底值
+[ -f ../config/quality.env ] && . ../config/quality.env
+[ -f ../config/voice.env ]   && . ../config/voice.env
+[ -f ../config/session.env ] && . ../config/session.env
 
 # OMP_NUM_THREADS 被设成空串/非法值时，libgomp 会在 import torch 时直接 abort
 # （libgomp: Invalid value for environment variable OMP_NUM_THREADS），秒退无其它提示
@@ -51,14 +54,30 @@ CFG_REF="${CFG_REF:-}"         # 双分支 CFG：参考音频分支强度（留�
 CFG_INS="${CFG_INS:-}"         # 双分支 CFG：指令分支强度，提清晰度用这个
 REP="${REP:-}"                 # 重复惩罚，含糊时可试 1.02~1.05
 # 用数组而不是拼字符串：TONE 里有空格和中文标点，拼字符串会被 shell 拆成多个参数
+GAP="${GAP:-0.48}"
+COMMA_GAP="${COMMA_GAP:-0.20}"
 ARGS=(--src ../manuscript --out "$OUTDIR" --device cuda --cfg-scale 1 --batch "$BATCH"
-      --unit "$UNIT" --unit-chars "$UNIT_CHARS" --para-gap "$PARA_GAP"
+      --unit "$UNIT" --para-gap "$PARA_GAP" --gap "$GAP" --comma-gap "$COMMA_GAP"
       --tail-silence "$TAIL" --max-silence "$SIL" --temperature "$TEMP")
+# 短句模式：UNIT_CHARS<=0 表示"不跨段合并"，逐句独立生成（每句自成单元）
+if [ "${UNIT_CHARS:-240}" -gt 0 ] 2>/dev/null; then
+  ARGS+=(--unit-chars "$UNIT_CHARS")
+else
+  ARGS+=(--no-cross-para)
+fi
 if [ -n "$ONLY" ]; then
   ARGS+=(--only "$ONLY")
 fi
 if [ -n "$TONE" ]; then
   ARGS+=(--tone "$TONE")
+fi
+# 换种子重做：某篇出现固定位置的静音时，同 seed 必复现，必须换一个
+if [ -n "${SEED:-}" ]; then
+  ARGS+=(--seed "$SEED")
+fi
+# 改了文稿要重做：加 FORCE=1，忽略已有成品
+if [ "${FORCE:-0}" = "1" ]; then
+  ARGS+=(--force)
 fi
 if [ -n "$INTRO_TONE" ]; then
   ARGS+=(--intro-tone "$INTRO_TONE")
@@ -99,7 +118,11 @@ fi
 echo "  停顿     : 逗号 0.20s / 句号 0.48s / 单元间 ${PARA_GAP}s"
 echo "  收尾     : 每篇末尾补 ${TAIL}s 静音（片段首尾静音已裁齐）"
 echo "  批量合成 : 每批 $BATCH 个生成单元（显存不足会自动下调）"
-echo "  生成单元 : $UNIT，跨段攒到 ${UNIT_CHARS} 字才断（约 $((UNIT_CHARS / 5)) 秒/单元）"
+if [ "${UNIT_CHARS:-240}" -gt 0 ] 2>/dev/null; then
+  echo "  生成单元 : $UNIT，跨段攒到 ${UNIT_CHARS} 字才断（约 $((UNIT_CHARS / 5)) 秒/单元，句间语气连贯）"
+else
+  echo "  生成单元 : 逐句独立（不跨段合并，每句一个气口，适合短句口播）"
+fi
 echo "  采样温度 : $TEMP（和 demo 里试的必须一致）"
 echo "  静音体检 : 单元内静音 >${SIL}s 判定生成失败，换种子重做（最多 3 轮）"
 if [ -n "$CFG_INS" ]; then

@@ -21,9 +21,22 @@ echo "=============================================================="
 echo "  开跑前检查"
 echo "=============================================================="
 
-[ -f "$ROOT/config/voice.env" ] || { echo "缺 $ROOT/config/voice.env，先跑 00_setup_autodl.sh"; exit 1; }
-. "$ROOT/config/voice.env"
-[ -f "$ROOT/config/book.env" ] && . "$ROOT/config/book.env"
+# 参数加载顺序（后者覆盖前者）：阈值 → 预设 → 用户答案 → 专辑信息
+# set -e 下不能用 `[ -f x ] && . x`（文件不存在会判失败直接退出）
+for _c in quality voice session book; do
+  _f="$ROOT/config/$_c.env"
+  if [ -f "$_f" ]; then . "$_f"; fi
+done
+if [ ! -f "$ROOT/config/session.env" ]; then
+  echo "! 缺 config/session.env：音色与切分还没定。"
+  echo "  先走阶段 1（问需求）和阶段 3（音色 demo），或用预设："
+  echo "  cp config/presets/podcast_long.env config/session.env"
+  exit 1
+fi
+if [ -z "${TONE:-}" ]; then
+  echo "! TONE 为空：会用模型默认语气，通常像念稿。"
+  echo "  建议先做阶段 3 的音色设计（scripts/10_voice_design.py）。"
+fi
 
 [ -f "$ROOT/voice/ref.wav" ] || { echo "缺音色锚点 $ROOT/voice/ref.wav"; exit 1; }
 [ -f "$ROOT/voice/ref.txt" ] || { echo "缺 $ROOT/voice/ref.txt（必须与 ref.wav 逐字对应）"; exit 1; }
@@ -49,12 +62,17 @@ echo "  文稿     : $N_TXT 篇"
 echo "  音色锚点 : $(md5sum "$ROOT/voice/ref.wav" | cut -c1-8)${REF_MD5:+（config 记录 $REF_MD5）}"
 echo "  显卡     : $(nvidia-smi --query-gpu=name --format=csv,noheader | head -1)"
 echo "  磁盘余量 : ${AVAIL} GB"
-echo "  温度     : $TEMP（必须是 0.6，0.7 会漏字）"
-echo "  单元     : ${UNIT_CHARS} 字/个，段间 ${PARA_GAP}s，篇末 ${TAIL}s"
-echo "  静音阈值 : ${SIL_MAX}s，失败最多重做 ${SIL_ROUNDS} 轮"
+echo "  温度     : ${TEMP:-0.6}"
+if [ "${UNIT_CHARS:-240}" -gt 0 ] 2>/dev/null; then
+  echo "  切分     : ${UNIT}，单元 ${UNIT_CHARS} 字，段间 ${PARA_GAP}s，篇末 ${TAIL}s"
+else
+  echo "  切分     : 逐句独立（短句模式），句末 ${GAP:-0.48}s，篇末 ${TAIL}s"
+fi
+echo "  场景     : ${SCENE:-未设置}"
+echo "  静音阈值 : ${SIL_MAX:-2.5}s，失败最多重做 ${SIL_ROUNDS:-3} 轮"
 [ "${AVAIL:-0}" -lt 8 ] && { echo "!! 磁盘不足 8GB，先清理"; exit 1; }
 echo
 
 # ---------- 1. 交给 run_all.sh（五阶段） ----------
 cd "$ROOT/breeze-tts"
-exec bash run_all.sh
+exec bash run_all.sh ${FORCE:+--force}

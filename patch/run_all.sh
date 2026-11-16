@@ -31,13 +31,17 @@ case "${MKL_NUM_THREADS:-}" in
   ''|*[!0-9]*|0) export MKL_NUM_THREADS="$OMP_NUM_THREADS" ;;
 esac
 
-# ---------- 定稿参数：优先从 ../config/voice.env 读，这里只做兜底 ----------
-# 仓库版新增：参数外置，改 config/voice.env 即可，不用改脚本
-if [ -f ../config/voice.env ]; then . ../config/voice.env; fi
-if [ -f ../config/book.env ];  then . ../config/book.env;  fi
+# ---------- 参数加载：阈值 → 预设 → 用户答案 → 专辑信息（后者覆盖前者） ----------
+# set -e 下不能用 `[ -f x ] && . x`（文件不存在会判失败直接退出），一律用 if
+if [ -f ../config/quality.env ]; then . ../config/quality.env; fi
+if [ -f ../config/voice.env ];   then . ../config/voice.env;   fi
+if [ -f ../config/session.env ]; then . ../config/session.env; fi
+if [ -f ../config/book.env ];    then . ../config/book.env;    fi
 
-export TONE="${TONE:-还是像平常跟人说话，但每个字都交代到位，字头咬住、字尾别吞掉，别几个字糊在一起。}"
-export INTRO_TONE="${INTRO_TONE:-开口时带点精神，我是想把这个做播客的，但是不要播音腔，不要磁性，随和自然一点就ok，也不要像读稿子一样，而是像自己讲的。}"
+# 语气不再写死兜底：TONE / INTRO_TONE 来自 session.env（音色设计阶段的结论）。
+# 留空 = 不传 --tone，用模型默认语气。默认语气通常像念稿，所以必须先做音色设计。
+export TONE="${TONE:-}"
+export INTRO_TONE="${INTRO_TONE:-}"
 export TEMP="${TEMP:-0.6}"
 export BATCH="${BATCH:-8}"
 export UNIT="${UNIT:-para}"
@@ -55,7 +59,14 @@ export OUTDIR="$AUDIO"
 
 # 降噪链：高通滤掉低频轰鸣 + 轻度谱减降噪 + 限幅但不动整体增益
 # level=0 必须保留，否则 alimiter 会自动拉高音量，破坏全书的音量一致性
-DENOISE="${DENOISE:-highpass=f=75,afftdn=nr=6:nf=-50,alimiter=limit=0.95:level=0}"
+# 降噪档位由 config/quality.env 决定：std（轻）| strong（加强，压稳态底噪）
+# 反馈"底噪还是有点强"时把 DENOISE_MODE 改 strong 重跑本脚本即可，不用改命令
+: "${DENOISE_MODE:=std}"
+if [ "$DENOISE_MODE" = "strong" ]; then
+  DENOISE="${DENOISE_STRONG:-highpass=f=70,anlmdn=s=7:p=0.002:r=0.002:m=15,afftdn=nr=12:nf=-45:tn=1,alimiter=limit=0.95:level=0}"
+else
+  DENOISE="${DENOISE_STD:-highpass=f=75,afftdn=nr=6:nf=-50,alimiter=limit=0.95:level=0}"
+fi
 ALBUM="${ALBUM:-产品和运营那些事}"
 ARTIST="${ARTIST:-主播}"
 
@@ -107,9 +118,15 @@ if [ "$HAVE" -gt 0 ]; then
 fi
 
 # ---------- 阶段 1：全书合成 ----------
-say "阶段 1/5  全书合成（66 篇，预计 6~7 小时）"
+say "阶段 1/5  全书合成"
+EP=$(find ../manuscript -name '*.txt' 2>/dev/null | wc -l)
+echo "  文稿 $EP 篇"
 echo "  输出 $AUDIO"
-echo "  单元 ${UNIT_CHARS} 字/个，段间 ${PARA_GAP}s，篇末补 ${TAIL}s"
+if [ "${UNIT_CHARS:-240}" -gt 0 ] 2>/dev/null; then
+  echo "  单元 ${UNIT_CHARS} 字/个，段间 ${PARA_GAP}s，篇末补 ${TAIL}s"
+else
+  echo "  逐句独立生成（短句模式），句末 ${GAP:-0.48}s，篇末补 ${TAIL}s"
+fi
 bash run.sh
 
 # ---------- 阶段 1.5：静音体检 + 自动补做 ----------
@@ -203,6 +220,56 @@ while IFS= read -r f; do
     echo "    进度 $i/$TOTAL（跳过已存在 $skip，失败 $bad）"
   fi
 done < <(find "$AUDIO" -name '*.wav' -not -path '*/_cache/*' | sort)
+
+# ---------- 阶段 2.5：降噪后体检，SNR 偏低的篇自动换强降噪重做 ----------
+# 为什么不在阶段 2 一律用强档：anlmdn 会慢 3~5 倍，14 小时音频多花一两个小时。
+# 所以先全量走轻档，再只对"底噪确实偏强"的那几篇升档，代价只有几分钟。
+say "阶段 2.5/5  降噪后体检（底噪偏强的篇自动升档重做）"
+SNR_MIN="${SNR_MIN_DB:-32}"
+export SNR_MIN
+QC=""
+for c in ../breeze-tts-podcast-pipeline/scripts/12_qc_report.py ../scripts/12_qc_report.py ./12_qc_report.py; do
+  if [ -f "$c" ]; then QC="$c"; break; fi
+done
+if [ -n "$QC" ]; then
+  python "$QC" --audio "$WAVCLEAN" --manuscript ../manuscript \
+      --max-silence "$SIL_MAX" --snr-min "$SNR_MIN" \
+      --out ../qc_report.md --csv ../qc_report.csv || true
+  python - <<'PY' > ../.redo_strong.txt 2>/dev/null || true
+import csv, os
+thr = float(os.environ.get("SNR_MIN", "32"))
+try:
+    with open("../qc_report.csv", encoding="utf-8-sig") as f:
+        for row in csv.DictReader(f):
+            try:
+                if float(row["snr"]) < thr:
+                    print(row["rel"])
+            except (KeyError, ValueError, TypeError):
+                pass
+except FileNotFoundError:
+    pass
+PY
+  N_STRONG=0
+  while IFS= read -r rel; do
+    [ -z "$rel" ] && continue
+    src="$AUDIO/$rel"; out="$WAVCLEAN/$rel"
+    mkdir -p "$(dirname "$out")"
+    if ffmpeg -nostdin -loglevel error -y -i "$src" -af "$DENOISE_STRONG" \
+         -ar 24000 -ac 1 -c:a pcm_s16le "$out"; then
+      N_STRONG=$((N_STRONG + 1))
+      echo "  强降噪重做：$rel"
+      rm -f "${MP3DIR}/${rel%.wav}.mp3"   # 旧 mp3 是轻档产物，删掉让阶段 3 重转
+    fi
+  done < ../.redo_strong.txt
+  rm -f ../.redo_strong.txt
+  if [ "$N_STRONG" -eq 0 ]; then
+    echo "  全部篇底噪达标（SNR ≥ ${SNR_MIN}dB），不需要升档"
+  else
+    echo "  $N_STRONG 篇已换强降噪；报告见 ../qc_report.md"
+  fi
+else
+  echo "  跳过（没找到 scripts/12_qc_report.py）"
+fi
 
 # ---------- 阶段 3：转 mp3 ----------
 say "阶段 3/5  转 mp3 并写章节标签（约 10 分钟）"

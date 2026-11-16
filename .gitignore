@@ -20,6 +20,18 @@ audio_*.zip
 *.key
 *.pem
 config/local.env
+# 阶段 1 访谈结果 + 用户音色偏好，含个人信息，不进仓库
+config/session.env
+# 桌面问卷/临时状态
+project_state.json
+
+# ---------- 用户的音色候选与试听（体积大、含个人声纹） ----------
+voice/candidates/
+voice/verify/
+voice/prev/
+voice/ref.wav
+voice/ref.txt
+voice/sample*
 
 # ---------- 系统垃圾 ----------
 .DS_Store

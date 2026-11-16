@@ -77,7 +77,13 @@ if [ -f "$ROOT/config/session.env" ] && [ ! -L "$ROOT/config/session.env" ]; the
 fi
 for f in "$HERE"/config/*.env "$HERE"/config/upstream.lock; do
   [ -e "$f" ] || continue
-  ln -sfn "$f" "$ROOT/config/$(basename "$f")"
+  tgt="$ROOT/config/$(basename "$f")"
+  # 目标若是非空的实体文件，先备份再覆盖，避免用户已填的内容消失
+  if [ -f "$tgt" ] && [ ! -L "$tgt" ] && [ -s "$tgt" ]; then
+    cp "$tgt" "$tgt.bak.$(date +%Y%m%d_%H%M%S)"
+    echo "  已备份旧 $(basename "$f") → $(basename "$tgt").bak.*"
+  fi
+  ln -sfn "$f" "$tgt"
 done
 echo "  config/ → 软链到 $HERE/config/（唯一真源，改这里就生效）"
 if [ ! -f "$HERE/config/session.env" ]; then

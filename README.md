@@ -53,29 +53,36 @@ git clone <本仓库地址> breeze-tts-podcast-pipeline
 # 3) 装环境：拉上游代码 + 覆盖 patch + 依赖 + 权重 + 校验（约 20 分钟）
 bash breeze-tts-podcast-pipeline/scripts/00_setup_autodl.sh
 
-# 4) 选场景（决定切分）：先放一套预设
-cp breeze-tts-podcast-pipeline/config/presets/podcast_long.env \
-   breeze-tts-podcast-pipeline/config/session.env
+# 4) 进仓库目录（后续命令都用仓库内的相对路径，../breeze-tts-2 才解析得对）
+cd breeze-tts-podcast-pipeline
 
-# 5) 设计音色：出 3 个 8 秒 demo，听完再定
-cp -r breeze-tts-podcast-pipeline/samples manuscript
-python breeze-tts-podcast-pipeline/scripts/10_voice_design.py \
+# 5) 选场景（决定切分）+ 生成 session.env
+cp config/presets/podcast_long.env config/session.env
+#    访谈后还要改：VOICE_DESC / TONE / INTRO_LINE / ALBUM / ARTIST
+
+# 6) 准备样例文稿（samples 是平铺文件，必须放进章节目录才会被扫描）
+mkdir -p ../manuscript/第01章_样例
+cp samples/*.txt ../manuscript/第01章_样例/
+
+# 7) 设计音色：一次出 3 个不同方向，听完再定
+python scripts/10_voice_design.py \
   --model ../breeze-tts-2 --mode describe \
-  --desc "30 岁左右、中低音、语速偏快、平实" \
-  --from-md manuscript/第01章_xxx/01_xxx.txt --count 3 --seconds 8
+  --desc-set "30 岁女声,中低音,语速偏快|30 岁女声,清亮,语速正常|30 岁女声,低沉,语速稍慢" \
+  --tone "像跟人聊天，不要播音腔" \
+  --from-md ../manuscript/第01章_样例/01_产品与运营怎样解决问题.txt \
+  --count 3 --seconds 8
 
-# 6) 满意了就固化（会顺带做"自举复检"，确认音色没漂）
-bash breeze-tts-podcast-pipeline/scripts/11_anchor_freeze.sh \
-  ../voice/candidates/<时间戳>/c02.wav
+# 8) 满意了就固化（顺带做自举复检，确认音色没漂）
+bash scripts/11_anchor_freeze.sh ../voice/candidates/<时间戳>/c02.wav
 
-# 7) 用正式切分跑完整一篇，听连贯性（不是只跑 200 字）
-bash breeze-tts-podcast-pipeline/scripts/01_smoke_test.sh
+# 9) 用正式切分跑完整一篇，听连贯性（不是只跑 200 字）
+bash scripts/01_smoke_test.sh
 
-# 8) 全量 + 质检 + 出包
-nohup bash breeze-tts-podcast-pipeline/scripts/02_run_book.sh > run_all.log 2>&1 &
-python breeze-tts-podcast-pipeline/scripts/12_qc_report.py --audio ../audio_final --manuscript ../manuscript
-python breeze-tts-podcast-pipeline/scripts/03_export_delivery.py
-python breeze-tts-podcast-pipeline/scripts/09_verify_delivery.py
+# 10) 全量 + 质检 + 出包
+nohup bash scripts/02_run_book.sh > ../run_all.log 2>&1 &
+python scripts/12_qc_report.py --audio ../audio_final --manuscript ../manuscript
+python scripts/03_export_delivery.py
+python scripts/09_verify_delivery.py
 ```
 
 跑完在 `/root/autodl-tmp/` 下得到 `audio_mp3_<日期>.zip` 和 `音频清单.csv`。

@@ -177,7 +177,7 @@ done
 # 这里按 audio_final 的现有清单反查，把对不上源的降噪/转码文件删掉，逼阶段 2/3 重做。
 if [ -d "$WAVCLEAN" ] || [ -d "$MP3DIR" ]; then
   say "阶段 1.6/5  清理孤儿降噪/转码文件（源已重做的旧件）"
-  python - "$AUDIO" "$WAVCLEAN" "$MP3DIR" "${EP:-0}" <<'PY'
+  python - "$AUDIO" "$WAVCLEAN" "$MP3DIR" <<'PY'
 import sys, pathlib
 a = pathlib.Path(sys.argv[1])
 keep = {p.relative_to(a).with_suffix('')
@@ -345,7 +345,7 @@ PY
 # ---------- 阶段 5：自检 ----------
 say "阶段 5/5  自检"
 
-python - "$AUDIO" "$WAVCLEAN" "$MP3DIR" <<'PY'
+python - "$AUDIO" "$WAVCLEAN" "$MP3DIR" "${EP:-0}" <<'PY'
 import sys, wave, contextlib, pathlib, re
 
 def total_seconds(d, ext, skip_cache=True):
@@ -373,7 +373,7 @@ expect = int(sys.argv[4]) if len(sys.argv) > 4 else 0
 ok = raw_n == clean_n == mp3_n and (expect <= 0 or raw_n == expect)
 print()
 print('  篇数 %s（实际 %d，期望 %s）' % ('一致' if ok else '不一致，见表',
-      raw_n, expect if expect > 0 else '未指定（取文稿数）'))
+      raw_n, expect if expect > 0 else '未指定（看文稿数）'))
 print('  时长差 %.1f 秒（降噪不改变长度，应为 0 附近）' % (clean_s - raw_s))
 PY
 

@@ -98,11 +98,15 @@ def main() -> int:
     # 不能写死"每篇 11~18 分钟"：2000 字的短篇只有 7~8 分钟，20×2000 的字数任务
     # 会被判成不合格，还会被误诊为截断。默认按"篇均中位数 ±40%"做相对判断，
     # 也可以用 --min-min / --max-min 显式指定区间。
-    per_min = sorted(i.file_size * 8 / 1000 / args.bitrate / 60 for i in infos)
-    med = per_min[len(per_min) // 2] if per_min else 0.0
-    if args.min_min and args.max_min:
-        lo, hi = args.min_min, args.max_min
-        basis = "显式指定"
+    # 不排序：要保持与 infos 同序，后面 zip 才不会张冠李戴
+    per_min = [i.file_size * 8 / 1000 / args.bitrate / 60 for i in infos]
+    srt = sorted(per_min)
+    med = srt[len(srt) // 2] if srt else 0.0
+    if args.min_min or args.max_min:
+        # 只传一个时另一个按中位数推，不再静默忽略
+        lo = args.min_min if args.min_min else med * 0.6
+        hi = args.max_min if args.max_min else med * 1.6
+        basis = "显式指定区间"
     else:
         lo, hi = med * 0.6, med * 1.6
         basis = "按篇均 %0.1f 分 ±40%% 相对判断" % med

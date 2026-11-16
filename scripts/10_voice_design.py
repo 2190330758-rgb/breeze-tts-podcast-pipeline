@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import re
 import sys
 import time
@@ -197,7 +198,9 @@ def main() -> int:
             this_instr = (base + "，" + args.tone.strip()).strip("，") if args.tone.strip() else base
         else:
             this_instr = instruction
-        used.append(this_instr)
+        cand_desc = descs[(i - 1) % len(descs)] if descs else args.desc.strip()
+        used.append({"id": f"c{i:02d}", "desc": cand_desc,
+                     "tone": args.tone.strip(), "instruction": this_instr})
         if descs:
             print(f"  c{i:02d} 方向：{this_instr}")
         request = {
@@ -233,6 +236,12 @@ def main() -> int:
         print(f"  c{i:02d}.wav  {len(wav) / sr:5.1f}s  seed={seed}  "
               f"md5={md5_8(w)}  耗时 {time.time() - t1:.1f}s")
 
+    # 记录每个候选对应的描述，固化时按"用户选中的那个"写回 session.env
+    meta = {"mode": args.mode, "temperature": args.temperature,
+            "text": text, "candidates": used, "created": stamp}
+    (out_dir / "meta.json").write_text(
+        json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+
     print("\n" + "=" * 66)
     print(f"候选在：{out_dir}")
     print("在文件树里双击试听（或下载听）。听的时候按这六项判断：")
@@ -252,11 +261,13 @@ def main() -> int:
         if ex.exists():
             sess.write_text(ex.read_text(encoding="utf-8"), encoding="utf-8")
     if sess.exists():
-        kv = {"TEMP": str(args.temperature),
-              "VOICE_DESC": (descs[0] if descs else args.desc.strip())}
-        if args.tone.strip():
-            kv["TONE"] = args.tone.strip()
-        kv["VOICE_SOURCE"] = args.mode
+        kv = {"TEMP": str(args.temperature), "VOICE_SOURCE": args.mode}
+        if not descs:
+            # 单方向：直接写；多方向时由 11_anchor_freeze.sh 按选中的候选写，
+            # 否则选了 c02 却把 c01 的描述写进去，音色方向会被拉错
+            kv["VOICE_DESC"] = args.desc.strip()
+            if args.tone.strip():
+                kv["TONE"] = args.tone.strip()
         lines = sess.read_text(encoding="utf-8").splitlines()
         for k, v in kv.items():
             new = f'{k}="{v}"'

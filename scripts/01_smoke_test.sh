@@ -83,7 +83,7 @@ PY
   echo "  接下来："
   echo "    1) 播放这个文件，确认三件事："
   echo "       · 音色是不是你要的（不是就换 ref.wav）"
-  echo "       · 语气像不像平常说话（不像就调 config/voice.env 的 TONE）"
+  echo "       · 语气像不像平常说话（不像就调 config/session.env 的 TONE）"
   echo "       · 开头有没有精神（没有就调 INTRO_TONE）"
   echo "    2) 满意后跑全书：nohup bash $HERE/scripts/02_run_book.sh > $ROOT/run_all.log 2>&1 &"
   echo "    3) 试跑稿在 $CH（不在 manuscript/ 里，不会混进成品）；要清掉：rm -rf $CH"

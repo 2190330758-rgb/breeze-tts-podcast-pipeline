@@ -27,6 +27,13 @@ for _c in quality voice session book; do
   _f="$ROOT/config/$_c.env"
   if [ -f "$_f" ]; then . "$_f"; fi
 done
+# setup 只给"当时已存在"的 config 建软链。若 session.env 是后来才建的，
+# $ROOT/config 里还没有它，这里补一条链，否则 run.sh 的 ../config 读不到。
+if [ ! -e "$ROOT/config/session.env" ] && [ -f "$HERE/config/session.env" ]; then
+  ln -sfn "$HERE/config/session.env" "$ROOT/config/session.env"
+  echo "  已补软链 $ROOT/config/session.env → 仓库 config/（唯一真源）"
+fi
+
 if [ ! -f "$ROOT/config/session.env" ]; then
   echo "! 缺 config/session.env：音色与切分还没定。"
   echo "  先走阶段 1（问需求）和阶段 3（音色 demo），或用预设："

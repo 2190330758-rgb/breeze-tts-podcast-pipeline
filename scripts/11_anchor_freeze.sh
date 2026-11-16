@@ -78,14 +78,32 @@ if [ ! -f "$SESS" ]; then
   cp "$PROJ/config/session.env.example" "$SESS"
   echo "  已从 example 生成 config/session.env"
 fi
-python - "$SESS" "$MD5" <<'PY'
-import re, sys, pathlib
-p, md5 = pathlib.Path(sys.argv[1]), sys.argv[2]
+python - "$SESS" "$MD5" "$CHOSEN" <<'PY'
+import re, sys, json, pathlib
+p, md5, chosen = pathlib.Path(sys.argv[1]), sys.argv[2], pathlib.Path(sys.argv[3])
 s = p.read_text(encoding="utf-8")
 if re.search(r'^REF_MD5=.*$', s, re.M):
     s = re.sub(r'^REF_MD5=.*$', f'REF_MD5="{md5}"', s, flags=re.M)
 else:
     s += f'\nREF_MD5="{md5}"\n'
+# 按"用户选中的那个候选"回写音色描述与语气
+meta_p = chosen.parent / "meta.json"
+if meta_p.exists():
+    try:
+        meta = json.loads(meta_p.read_text(encoding="utf-8"))
+        hit = next((c for c in meta.get("candidates", []) if c.get("id") == chosen.stem), None)
+        if hit and hit.get("desc"):
+            for k, v in (("VOICE_DESC", hit["desc"]), ("TONE", hit.get("tone") or "")):
+                if not v:
+                    continue
+                new = f'{k}="{v}"'
+                if re.search(rf"^{k}=.*$", s, re.M):
+                    s = re.sub(rf"^{k}=.*$", new, s, flags=re.M)
+                else:
+                    s += "\n" + new + "\n"
+            print(f"  session.env 已按 {chosen.stem} 回写 VOICE_DESC / TONE")
+    except Exception as e:
+        print(f"  ! 读 meta.json 失败（{type(e).__name__}），VOICE_DESC 保持原值")
 p.write_text(s, encoding="utf-8")
 print(f"  session.env 已记录 REF_MD5={md5}")
 PY

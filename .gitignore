@@ -1,0 +1,33 @@
+# ---------- 合成与中间产物（绝不进 git） ----------
+audio_final/
+audio_smoke/
+wav_clean/
+mp3/
+_cache/
+*.tmp.wav
+_manifest.json
+_manifest.json.tmp
+_progress.log
+静音问题清单.txt
+
+# ---------- 打包产物 ----------
+part_*.zip
+audio_*.zip
+*.tar.gz
+
+# ---------- 密钥与本地配置 ----------
+.env
+*.key
+*.pem
+config/local.env
+
+# ---------- 系统垃圾 ----------
+.DS_Store
+Thumbs.db
+__pycache__/
+*.pyc
+.idea/
+.vscode/
+
+# ---------- 例外：音色样本必须进仓库 ----------
+!voice/ref.SAMPLE.wav

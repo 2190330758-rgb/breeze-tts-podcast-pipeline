@@ -65,8 +65,26 @@ chmod +x "$UP"/*.sh
 # ---------- 3. 配置与目录 ----------
 say "3/6  就位配置与目录"
 mkdir -p "$ROOT"/{voice,manuscript,config,audio_final,wav_clean,mp3}
-cp -f "$HERE"/config/*.env "$HERE"/config/upstream.lock "$ROOT/config/" 2>/dev/null || true
-echo "  config/ → $ROOT/config/"
+
+# 配置只保留一个"真源"：仓库里的 config/。
+# $ROOT/config 里放软链指过去，这样无论脚本从哪个路径读，改的都是同一份。
+# 以前是 cp 一次，用户在仓库里改 TONE/UNIT_CHARS 后重跑毫无变化（读的是另一份）。
+if [ -f "$ROOT/config/session.env" ] && [ ! -L "$ROOT/config/session.env" ]; then
+  if [ ! -f "$HERE/config/session.env" ]; then
+    cp "$ROOT/config/session.env" "$HERE/config/session.env"
+    echo "  已把 $ROOT/config/session.env 的内容接管到仓库（以后只改仓库那份）"
+  fi
+fi
+for f in "$HERE"/config/*.env "$HERE"/config/upstream.lock; do
+  [ -e "$f" ] || continue
+  ln -sfn "$f" "$ROOT/config/$(basename "$f")"
+done
+echo "  config/ → 软链到 $HERE/config/（唯一真源，改这里就生效）"
+if [ ! -f "$HERE/config/session.env" ]; then
+  echo "  !! 还没有 session.env。阶段 1（需求访谈）后必须生成："
+  echo "     cp $HERE/config/session.env.example $HERE/config/session.env"
+  echo "     或直接套预设：cp $HERE/config/presets/podcast_long.env $HERE/config/session.env"
+fi
 [ -d "$ROOT/manuscript" ] && echo "  manuscript/ 已存在（$(find "$ROOT/manuscript" -name '*.txt' | wc -l) 篇）"
 
 if [ ! -f "$ROOT/voice/ref.wav" ]; then

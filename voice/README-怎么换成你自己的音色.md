@@ -80,7 +80,7 @@ PY
 md5sum /root/autodl-tmp/voice/ref.wav | cut -c1-8
 ```
 
-把结果填进 `config/voice.env` 的 `REF_MD5`。以后换机器、重装，跑前对一眼就知道有没有拿错文件。
+把结果填进 `config/session.env` 的 `REF_MD5`。以后换机器、重装，跑前对一眼就知道有没有拿错文件。
 
 ---
 
@@ -93,7 +93,7 @@ bash scripts/01_smoke_test.sh
 听那 200 字，确认三件事：
 
 1. 是不是你的声音（不是 → ref.wav 没换成功，或路径不对）
-2. 像不像平常说话（不像 → 调 `config/voice.env` 的 `TONE`）
+2. 像不像平常说话（不像 → 调 `config/session.env` 的 `TONE`）
 3. 开头有没有精神（没有 → 调 `INTRO_TONE`）
 
 ---

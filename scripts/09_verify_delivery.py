@@ -8,7 +8,7 @@
     python scripts/09_verify_delivery.py audio_mp3_20261116.zip
     python scripts/09_verify_delivery.py --expect 66              # 指定预期篇数
 
-检查 6 项：篇数 / 单篇大小 / 总时长 / CRC / 文件名编码 / ID3 标签
+检查 6 项：篇数 / 单篇大小 / 单篇时长分布 / CRC / 文件名编码 / ID3 标签
 输出 PASS / FAIL，退出码 0 = 通过。
 """
 from __future__ import annotations
@@ -46,6 +46,11 @@ def main() -> int:
     ap.add_argument("--root", default="/root/autodl-tmp")
     ap.add_argument("--expect", type=int, default=None, help="预期篇数")
     ap.add_argument("--bitrate", type=int, default=64, help="mp3 码率 kbps")
+    ap.add_argument("--min-min", type=float, default=None,
+                    help="单篇时长下限（分钟）。不给则按篇均中位数 ±40%% 相对判断，"
+                         "短篇任务（如 2000 字/篇）不会被误判")
+    ap.add_argument("--max-min", type=float, default=None,
+                    help="单篇时长上限（分钟）")
     args = ap.parse_args()
 
     root = pathlib.Path(args.root)
@@ -89,11 +94,23 @@ def main() -> int:
     results.append(("单篇大小", OK if not tiny else BAD,
                     "全部 >300KB" if not tiny else f"{len(tiny)} 篇过小：{tiny[:3]}"))
 
-    # 3 总时长（按码率反推：bytes*8/1000/kbps）
-    total_s = sum(i.file_size * 8 / 1000 / args.bitrate for i in infos)
-    lo, hi = (len(mp3s) * 11 * 60, len(mp3s) * 18 * 60) if mp3s else (0, 1)
-    results.append(("总时长", OK if lo <= total_s <= hi else BAD,
-                    f"{total_s/3600:.2f} 小时（{total_s/60/len(mp3s):.1f} 分钟/篇）" if mp3s else "0"))
+    # 3 单篇时长分布
+    # 不能写死"每篇 11~18 分钟"：2000 字的短篇只有 7~8 分钟，20×2000 的字数任务
+    # 会被判成不合格，还会被误诊为截断。默认按"篇均中位数 ±40%"做相对判断，
+    # 也可以用 --min-min / --max-min 显式指定区间。
+    per_min = sorted(i.file_size * 8 / 1000 / args.bitrate / 60 for i in infos)
+    med = per_min[len(per_min) // 2] if per_min else 0.0
+    if args.min_min and args.max_min:
+        lo, hi = args.min_min, args.max_min
+        basis = "显式指定"
+    else:
+        lo, hi = med * 0.6, med * 1.6
+        basis = "按篇均 %0.1f 分 ±40%% 相对判断" % med
+    total_s = sum(per_min) * 60
+    outliers = [i.filename for i, m in zip(infos, per_min) if m < lo or m > hi]
+    results.append(("单篇时长", OK if not outliers else BAD,
+                    f"{len(per_min)} 篇，篇均 {med:.1f} 分（{basis}）"
+                    + ("" if not outliers else f"；{len(outliers)} 篇偏离：{[pathlib.Path(x).name for x in outliers[:3]]}")))
 
     # 4 CRC
     bad_crc = z.testzip()

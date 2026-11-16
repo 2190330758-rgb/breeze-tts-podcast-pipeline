@@ -44,9 +44,9 @@ p = sys.argv[1]
 with contextlib.closing(wave.open(p)) as w:
     dur = w.getnframes() / w.getframerate()
     sr, ch = w.getframerate(), w.getnchannels()
-print("  时长 %.1f 秒 / %d Hz / %d 声道" % (dur, sr, ch))
+print("  时长 %.1f 秒 / %d Hz / %d 声道（推荐 8~15 秒，下限 6 秒）" % (dur, sr, ch))
 bad = []
-if dur < 4:  bad.append("太短（<4 秒），音色学不稳")
+if dur < 6:  bad.append("太短（<6 秒），音色学不稳；推荐 8~15 秒")
 if dur > 20: bad.append("太长（>20 秒），每个单元都要多算一遍，白费时间")
 if sr < 16000: bad.append("采样率偏低（<16k）")
 if ch != 1:  bad.append("不是单声道")
@@ -98,9 +98,12 @@ echo "----------------------------------------------"
 MODEL="${MODEL:-$(cd "$PROJ/.." && pwd)/breeze-tts-2}"
 UP="${UPSTREAM:-$(cd "$PROJ/.." && pwd)/breeze-tts}"
 if [ -d "$MODEL" ] && [ -d "$UP" ]; then
+  # 复检必须用与全量相同的 instruction，否则"变了"分不清是锚点漂还是指令不同
+  if [ -f "$SESS" ]; then . "$SESS"; fi
   python "$PROJ/scripts/10_voice_design.py" \
     --model "$MODEL" --upstream "$UP" \
     --mode refine --ref "$VDIR/ref.wav" \
+    --desc "${VOICE_DESC:-}" --tone "${TONE:-}" \
     --out "$VDIR/verify" --count 1 --seconds 8 2>&1 | tail -20
   echo
   echo "把 verify/ 里这段和刚才选中的那段连着听："

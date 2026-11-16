@@ -42,6 +42,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import random
 import re
 import sys
@@ -59,40 +60,47 @@ from batch_tts import merge_units, normalize_device, pause_for, split_script, tr
 ROOT_DIR = Path(__file__).resolve().parent.parent
 VOICE_DIR = ROOT_DIR / "voice"
 
-DEFAULT_VOICE = (
-    "一位三十岁左右的男性，普通自然的中等音色，声音干净平实，"
-    "不要低沉，不要磁性，不要播音腔。语速稍快，语气松弛亲切，"
-    "像跟朋友随口聊天，带一点笑意，句尾自然放开，不刻意强调，不做作。"
-)
+# 中性兜底：不带性别、年龄、情绪倾向。
+# 真正的音色描述由 session.env 的 VOICE_DESC 在阶段 3（音色设计）得出，
+# run.sh 会通过 --instruction 传进来。原来这里写的是"三十岁左右的男性……带一点笑意"，
+# 用户选女声时锚点与指令会冲突，成品既不像男也不像女。
+DEFAULT_VOICE = "自然平稳的中等音色，吐字清楚，不要播音腔，不要刻意强调。"
 
 # ---------------- 片头 / 片尾 ----------------
-# 每篇说同一句，形成固定识别。{title} 会被替换成本篇标题的口播形式。
-INTRO_LINE = (
+# 文案由 session.env 的 INTRO_LINE / OUTRO_NEXT / OUTRO_END 提供（支持 {title} {next_q}）。
+# 显式设为空字符串 = 不念这一段；未设置环境变量才用下面的默认值（向后兼容）。
+# 这么改的原因：原来写死"这里是产品和运营那些事""路上这十几分钟"，
+# 换个节目、或每集只有 8 分钟时，片头会念错节目名和错误时长。
+_INTRO_DEFAULT = (
     "路上这十几分钟，让我们聊聊产品和运营。"
     "这里是产品和运营那些事。"
     "这一节我们聊：{title}。"
 )
-
 # 备用措辞（想换时改 INTRO_LINE 即可，片头只生成一次，重跑成本极低）
 #   "路上的这点时间，正好聊透产品和运营。这里是产品和运营那些事。这一节：{title}。"
-#   "一边赶路，一边把产品和运营聊透。这里是产品和运营那些事。这一节：{title}。"
+
+_env_intro = os.environ.get("INTRO_LINE")
+INTRO_LINE = _INTRO_DEFAULT if _env_intro is None else _env_intro
 
 INTRO_VARIANTS = [INTRO_LINE]
 
 # 片尾：不复述"下一节我们聊某某"，而是先收住本节，再用一个问句把下一节勾出来。
 # {title}=本节标题，{next_q}=下一节标题改写的问句
-OUTRO_NEXT = (
+_OUTRO_NEXT_DEFAULT = (
     "这一节，我们聊的是{title}。"
     "{next_q}"
     "这个问题，我们下期接着聊。产品和运营那些事，我们下期再见。"
 )
-# 全书最后一篇，没有下一篇可勾
-OUTRO_END = (
+_OUTRO_END_DEFAULT = (
     "这一节，我们聊的是{title}。"
     "到这儿，产品和运营那些事就讲完了。"
     "路上这十几分钟，陪你走到这儿。"
     "聊透产品和运营，我们下次再见。"
 )
+_env_on = os.environ.get("OUTRO_NEXT")
+_env_oe = os.environ.get("OUTRO_END")
+OUTRO_NEXT = _OUTRO_NEXT_DEFAULT if _env_on is None else _env_on
+OUTRO_END = _OUTRO_END_DEFAULT if _env_oe is None else _env_oe
 
 # 原本就是问句的标题，加个"呢"就有问句语调
 WH_WORDS = ("怎样", "怎么", "如何", "为什么", "什么", "哪些", "哪里", "哪", "多少", "谁")
@@ -654,13 +662,13 @@ def main() -> None:
             body_paras = paras
             intro_paras: list[list[tuple[str, str]]] = []
             outro_paras: list[list[tuple[str, str]]] = []
-            if not args.no_intro:
+            if not args.no_intro and INTRO_LINE.strip():
                 tmpl = INTRO_VARIANTS[i % len(INTRO_VARIANTS)]
                 intro = tmpl.format(title=cur_title)
                 intro_paras = split_script(intro, args.min_chars, args.max_chars,
                                            sentence_only=args.sentence_only)
                 cn += len(re.findall(r"[\u4e00-\u9fff]", intro))
-            if not args.no_outro:
+            if not args.no_outro and (OUTRO_NEXT.strip() or OUTRO_END.strip()):
                 if not args.no_preview and i + 1 < len(plan):
                     outro = OUTRO_NEXT.format(
                         title=cur_title,

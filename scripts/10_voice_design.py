@@ -82,6 +82,10 @@ def main() -> int:
                     help="候选输出根目录，会自动建时间戳子目录")
     ap.add_argument("--mode", choices=["describe", "mimic", "refine"], default="describe")
     ap.add_argument("--desc", default="", help="音色描述（describe 模式必填）")
+    ap.add_argument("--desc-set", default="",
+                    help='多个方向的描述，用 | 分隔，每个候选一个。'
+                         '例："女声中低音,语速偏快|女声清亮,语速正常|女声低沉,语速稍慢"。'
+                         '给了它就不看 --desc，这样才能真正比较"薄/厚/沉"')
     ap.add_argument("--tone", default="", help="语气/情绪，叠加在音色描述之后")
     ap.add_argument("--sample", type=Path, default=None, help="mimic 模式的样例音频")
     ap.add_argument("--sample-text", default="", help="mimic 模式样例音频里念的原文")
@@ -101,8 +105,9 @@ def main() -> int:
 
     if args.seconds < 3 or args.seconds > 20:
         print("! --seconds 建议 5~10；超出 3~20 会给模型过多或过少的生成空间")
-    if args.mode == "describe" and not args.desc.strip():
-        raise SystemExit("! describe 模式需要 --desc \"音色描述\"，例如：\"年轻女声，中低音，语速偏快\"")
+    descs = [d.strip() for d in args.desc_set.split("|") if d.strip()]
+    if args.mode == "describe" and not descs and not args.desc.strip():
+        raise SystemExit("! describe 模式需要 --desc 或 --desc-set（音色描述）")
     if args.mode == "mimic":
         if not args.sample or not Path(args.sample).exists():
             raise SystemExit("! mimic 模式需要 --sample 指向一段 5~20 秒的干净人声")
@@ -183,13 +188,23 @@ def main() -> int:
 
     mt = max(120, min(int(len(text) * 4.5) + 120, 3000))
     made = []
+    used = []
     for i in range(1, args.count + 1):
         seed = args.seed + i * 131
+        # 多方向：每个候选用 --desc-set 里对应的那条，否则都用同一条描述
+        if descs:
+            base = descs[(i - 1) % len(descs)]
+            this_instr = (base + "，" + args.tone.strip()).strip("，") if args.tone.strip() else base
+        else:
+            this_instr = instruction
+        used.append(this_instr)
+        if descs:
+            print(f"  c{i:02d} 方向：{this_instr}")
         request = {
             "id": f"c{i:02d}",
             "text": text,
             "speaker": "S0",
-            "instruction": instruction,
+            "instruction": this_instr,
             "ref_audio_path": str(ref_audio) if ref_audio else None,
             "ref_text": ref_text,
         }
@@ -229,6 +244,32 @@ def main() -> int:
     print("  「都太像配音了，要更随意，像跟人聊天」")
     print("  「音色可以，但我要它是男声、中低音」")
     print()
+    # 真的写进 config/session.env —— 否则全量用的是别的值，demo 白做
+    proj = Path(__file__).resolve().parent.parent
+    sess = proj / "config" / "session.env"
+    if not sess.exists():
+        ex = proj / "config" / "session.env.example"
+        if ex.exists():
+            sess.write_text(ex.read_text(encoding="utf-8"), encoding="utf-8")
+    if sess.exists():
+        kv = {"TEMP": str(args.temperature),
+              "VOICE_DESC": (descs[0] if descs else args.desc.strip())}
+        if args.tone.strip():
+            kv["TONE"] = args.tone.strip()
+        kv["VOICE_SOURCE"] = args.mode
+        lines = sess.read_text(encoding="utf-8").splitlines()
+        for k, v in kv.items():
+            new = f'{k}="{v}"'
+            pat = re.compile(rf"^{k}=.*$")
+            for i, ln in enumerate(lines):
+                if pat.match(ln):
+                    lines[i] = new
+                    break
+            else:
+                lines.append(new)
+        sess.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        print(f"已写入 {sess.relative_to(proj)}：TEMP={kv['TEMP']}，VOICE_DESC=「{kv['VOICE_DESC'][:30]}…」")
+
     print("选定了就跑固化（把这段变成正式锚点，并验证自举后音色没漂）：")
     print(f"  bash scripts/11_anchor_freeze.sh {out_dir}/c02.wav")
     print("=" * 66)

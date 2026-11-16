@@ -56,7 +56,7 @@ REP="${REP:-}"                 # 重复惩罚，含糊时可试 1.02~1.05
 # 用数组而不是拼字符串：TONE 里有空格和中文标点，拼字符串会被 shell 拆成多个参数
 GAP="${GAP:-0.48}"
 COMMA_GAP="${COMMA_GAP:-0.20}"
-ARGS=(--src ../manuscript --out "$OUTDIR" --device cuda --cfg-scale 1 --batch "$BATCH"
+ARGS=(--src "${SRC:-../manuscript}" --out "$OUTDIR" --device cuda --cfg-scale 1 --batch "$BATCH"
       --unit "$UNIT" --para-gap "$PARA_GAP" --gap "$GAP" --comma-gap "$COMMA_GAP"
       --tail-silence "$TAIL" --max-silence "$SIL" --temperature "$TEMP")
 # 短句模式：UNIT_CHARS<=0 表示"不跨段合并"，逐句独立生成（每句自成单元）
@@ -71,6 +71,19 @@ fi
 if [ -n "$TONE" ]; then
   ARGS+=(--tone "$TONE")
 fi
+# 音色描述（阶段 3 的结论）。以前没传这一项，全量会退回脚本里的中性兜底，
+# 与 demo 用的描述不一致 → "demo 好听、成品不是那个味"。现在必须传。
+VOICE_DESC="${VOICE_DESC:-}"
+if [ -n "$VOICE_DESC" ]; then
+  ARGS+=(--instruction "$VOICE_DESC")
+else
+  echo "  音色描述 : 未设置 → 用中性兜底（音色由锚点决定，instruction 只管语气）"
+fi
+# 片头/片尾文案：session.env 里定义了才传（定义成空串 = 不念这段）
+# 注意用 if 而不是 && ：run.sh 是 set -e，条件为假时 && 整体返回 1 会直接退出
+if [ -n "${INTRO_LINE+x}" ]; then export INTRO_LINE; fi
+if [ -n "${OUTRO_NEXT+x}" ]; then export OUTRO_NEXT; fi
+if [ -n "${OUTRO_END+x}" ]; then export OUTRO_END; fi
 # 换种子重做：某篇出现固定位置的静音时，同 seed 必复现，必须换一个
 if [ -n "${SEED:-}" ]; then
   ARGS+=(--seed "$SEED")
@@ -92,7 +105,7 @@ fi
 
 echo "=============================================="
 echo "  Breeze TTS 2 · 整本书批量合成"
-echo "  文稿 : $(cd .. && pwd)/manuscript"
+echo "  文稿 : ${SRC:-../manuscript}"
 echo "  输出 : $OUTDIR"
 if [ -n "$CHAPTER" ]; then
   echo "  范围 : 第 $CHAPTER 章"

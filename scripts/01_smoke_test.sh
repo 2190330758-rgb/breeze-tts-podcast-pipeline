@@ -7,6 +7,7 @@
 #      bash scripts/01_smoke_test.sh --use-sample # 用仓库自带样本（只验流程）
 #
 #  产物：/root/autodl-tmp/audio_smoke/第00章_试跑/00_试跑.wav
+#  试跑稿写在 manuscript_smoke/，与正式 manuscript/ 分开，不会混进成品包
 # ============================================================
 set -euo pipefail
 
@@ -55,7 +56,7 @@ echo "  提示：10~15 秒、24kHz、单声道最稳；低于 6 秒音色会不�
 
 # ---------- 2. 造一篇试跑稿 ----------
 say "2/4  准备 200 字试跑稿"
-CH="$ROOT/manuscript/第00章_试跑"
+CH="$ROOT/manuscript_smoke/第00章_试跑"
 mkdir -p "$CH"
 cp -f "$HERE/config/smoke.txt" "$CH/00_试跑.txt"
 echo "  $CH/00_试跑.txt（$(python -c "import sys;print(len(open(sys.argv[1],encoding='utf-8').read().strip()))" "$CH/00_试跑.txt") 字）"
@@ -63,7 +64,7 @@ echo "  $CH/00_试跑.txt（$(python -c "import sys;print(len(open(sys.argv[1],e
 # ---------- 3. 合成 ----------
 say "3/4  合成（约 20~40 秒）"
 cd "$ROOT/breeze-tts"
-OUTDIR="../audio_smoke" bash run.sh 0
+SRC="../manuscript_smoke" OUTDIR="../audio_smoke" bash run.sh 0
 
 # ---------- 4. 结果 ----------
 say "4/4  结果"
@@ -85,7 +86,7 @@ PY
   echo "       · 语气像不像平常说话（不像就调 config/voice.env 的 TONE）"
   echo "       · 开头有没有精神（没有就调 INTRO_TONE）"
   echo "    2) 满意后跑全书：nohup bash $HERE/scripts/02_run_book.sh > $ROOT/run_all.log 2>&1 &"
-  echo "    3) 试跑稿目录可以删掉：rm -rf $CH"
+  echo "    3) 试跑稿在 $CH（不在 manuscript/ 里，不会混进成品）；要清掉：rm -rf $CH"
 else
   echo "  ✗ 没有产出音频，回到上一步看报错；或看 references/06_故障排查速查.md"
   exit 1

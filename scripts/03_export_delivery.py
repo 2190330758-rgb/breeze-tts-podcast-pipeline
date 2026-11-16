@@ -29,25 +29,59 @@ import zipfile
 from datetime import date
 
 DEFAULTS = {
-    "ALBUM": "产品和运营那些事",
+    # 兜底值刻意保持中性（不写具体节目名），否则忘了配 book.env 时
+    # 20 篇无关内容会全部打上"产品和运营那些事"这个别人的节目名
+    "ALBUM": "未命名专辑",
     "ARTIST": "主播",
     "GENRE": "Podcast",
     "MP3_BITRATE": "64",
     "DENOISE": "highpass=f=75,afftdn=nr=6:nf=-50,alimiter=limit=0.95:level=0",
 }
 
+_VAR_RE = re.compile(r"\$\{(\w+)\}|\$(\w+)")
+
+
+def _split_value(raw: str) -> str:
+    """把 `"主播"    # 换成你自己的名字` 拆成 `主播`。
+
+    原来只 strip 引号，于是 ARTIST 会带着行尾注释整段进 ID3 标签：
+    artist 变成 '主播"          # 换成你自己的名字或主播名'。
+    """
+    v = raw.strip()
+    if not v:
+        return ""
+    q = v[0]
+    if q in ('"', "'"):
+        end = v.find(q, 1)
+        if end > 0:
+            return v[1:end]
+    for sep in (" #", "\t#"):
+        if sep in v:
+            v = v.split(sep, 1)[0]
+    return v.strip().strip('"').strip("'")
+
 
 def load_env(path: pathlib.Path) -> dict:
-    """读 KEY=VALUE 形式的 env 文件（不做 shell 展开，够用）"""
+    """读 KEY=VALUE 形式的 env 文件：去行尾注释，并展开 $VAR 引用"""
     out = {}
     if not path.exists():
         return out
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in path.read_text(encoding="utf-8-sig").splitlines():
         line = line.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
         k, v = line.split("=", 1)
-        out[k.strip()] = v.strip().strip('"').strip("'")
+        out[k.strip()] = _split_value(v)
+    # 二次展开：book.env 里 ALBUM_ARTIST="$ARTIST" 是引用而不是字面量，
+    # 不展开的话专辑艺人标签会直接写成字符串 "$ARTIST"
+    for _ in range(3):
+        before = dict(out)
+        for k, v in out.items():
+            if "$" in v:
+                out[k] = _VAR_RE.sub(
+                    lambda m: before.get(m.group(1) or m.group(2), ""), v)
+        if out == before:
+            break
     return out
 
 
@@ -117,6 +151,13 @@ def main() -> int:
     cfg = dict(DEFAULTS)
     cfg.update(load_env(root / "config" / "book.env"))
     cfg.update(load_env(root / "config" / "voice.env"))
+    # 降噪档位的唯一真源是 quality.env（run_all 也读它）。以前这里只读 book.env
+    # 的 DENOISE，用户在 quality.env 把 DENOISE_MODE 改成 strong 后，本脚本仍按
+    # 轻档重降一遍，把 run_all 强降噪的成果覆盖回去。
+    q = load_env(root / "config" / "quality.env")
+    _den = q.get("DENOISE_STRONG") if q.get("DENOISE_MODE") == "strong" else q.get("DENOISE_STD")
+    if _den:
+        cfg["DENOISE"] = _den
 
     audio = root / "audio_final"
     wav_clean = root / "wav_clean"
@@ -160,7 +201,7 @@ def main() -> int:
                   "-metadata", f"title={title}",
                   "-metadata", f"album={cfg['ALBUM']}",
                   "-metadata", f"artist={cfg['ARTIST']}",
-                  "-metadata", f"album_artist={cfg.get('ALBUM_ARTIST', cfg['ARTIST'])}",
+                  "-metadata", f"album_artist={cfg.get('ALBUM_ARTIST') or cfg['ARTIST']}",
                   "-metadata", f"track={track}",
                   "-metadata", f"disc={disc}",
                   "-metadata", f"genre={cfg['GENRE']}",
@@ -186,6 +227,30 @@ def main() -> int:
     print(f"  成功 {len(rows)} 篇，失败 {len(fail)} 篇")
     print(f"  总时长 {total_h:.2f} 小时")
     print(f"  清单   {csv_path}（{len(rows)} 行）")
+
+    # 3.5) 交付说明：把"配置了但成品里看不出来"的参数落成一页纸。
+    # TARGET_PLATFORM 这类答案原来只写进 session.env 就没人读了，用户会以为配了生效。
+    sess = load_env(root / "config" / "session.env")
+    plat = (sess.get("TARGET_PLATFORM") or "").strip() or "未填写"
+    has_intro = "有" if (sess.get("INTRO_LINE") or "").strip() else "无"
+    has_outro = "有" if ((sess.get("OUTRO_NEXT") or "").strip()
+                         or (sess.get("OUTRO_END") or "").strip()) else "无"
+    note = root / "交付说明.md"
+    note.write_text(
+        "# 交付说明\n\n"
+        f"- 专辑：{cfg['ALBUM']}\n"
+        f"- 主播：{cfg['ARTIST']}\n"
+        f"- 目标平台：{plat}\n"
+        f"- 码率：{cfg['MP3_BITRATE']} kbps 单声道\n"
+        f"- 片头：{has_intro}　片尾：{has_outro}\n"
+        f"- 篇数：{len(rows)}，总时长 {total_h:.2f} 小时\n"
+        f"- 生成日期：{args.date}\n\n"
+        "## 上传前自查\n\n"
+        "- [ ] 播放器里专辑、标题、集号显示正常\n"
+        "- [ ] 随机抽 3 篇听开头 30 秒，确认是同一个人声\n"
+        "- [ ] 确认平台对码率/响度的要求与上面一致\n",
+        encoding="utf-8")
+    print(f"  说明   {note}")
 
     # 4) 打包
     if not args.no_zip:

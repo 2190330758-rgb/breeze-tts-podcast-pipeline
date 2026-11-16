@@ -22,6 +22,8 @@ audio_*.zip
 config/local.env
 # 阶段 1 访谈结果 + 用户音色偏好，含个人信息，不进仓库
 config/session.env
+# 用户的专辑名/主播名，个人配置，不进仓库
+config/book.env
 # 桌面问卷/临时状态
 project_state.json
 

@@ -67,8 +67,22 @@ if [ "$DENOISE_MODE" = "strong" ]; then
 else
   DENOISE="${DENOISE_STD:-highpass=f=75,afftdn=nr=6:nf=-50,alimiter=limit=0.95:level=0}"
 fi
-ALBUM="${ALBUM:-产品和运营那些事}"
+ALBUM="${ALBUM:-未命名专辑}"
 ARTIST="${ARTIST:-主播}"
+
+# 码率不再写死 64k：book.env 里配的 MP3_BITRATE 要真的生效，
+# 否则平台要求 96k/128k 时改了配置也没用（阶段 3 转码和阶段 5 自检都用这个值）
+MP3_BITRATE="${MP3_BITRATE:-64}"
+export MP3_BITRATE
+
+# 响度标准化（可选）。播客通行的交付标准是 -16 LUFS / -1.5 dBTP；
+# 平台若要求流媒体标准（-14 LUFS）就把 LUFS_TARGET 改成 -14。
+# 单遍 loudnorm 精度足够，且不像两遍那样要多读一遍音频。
+# 开启方式：config/session.env 里写 LOUDNORM=1（默认关，因为会改变整体音量）
+if [ "${LOUDNORM:-0}" = "1" ]; then
+  DENOISE="$DENOISE,loudnorm=I=${LUFS_TARGET:--16}:TP=-1.5:LRA=11,alimiter=limit=0.95:level=0"
+  echo "  响度标准化：开（${LUFS_TARGET:--16} LUFS / -1.5 dBTP）"
+fi
 
 say() { echo; echo "=============================================================="; echo "  $*"; echo "=============================================================="; }
 
@@ -232,9 +246,16 @@ for c in ../breeze-tts-podcast-pipeline/scripts/12_qc_report.py ../scripts/12_qc
   if [ -f "$c" ]; then QC="$c"; break; fi
 done
 if [ -n "$QC" ]; then
-  python "$QC" --audio "$WAVCLEAN" --manuscript ../manuscript \
-      --max-silence "$SIL_MAX" --snr-min "$SNR_MIN" \
-      --out ../qc_report.md --csv ../qc_report.csv || true
+  # QC_ASR=1 时带 --asr 做漏字回环（需 faster-whisper；没装会自己跳过并说明）
+  QC_ARGS=(--audio "$WAVCLEAN" --manuscript ../manuscript
+           --max-silence "$SIL_MAX" --snr-min "$SNR_MIN"
+           --ratio-low "${DUR_RATIO_LOW:-0.72}" --ratio-high "${DUR_RATIO_HIGH:-1.45}"
+           --out ../qc_report.md --csv ../qc_report.csv)
+  if [ "${QC_ASR:-0}" = "1" ]; then
+    QC_ARGS+=(--asr --asr-model "${QC_ASR_MODEL:-small}")
+    echo "  漏字校验：开（faster-whisper ${QC_ASR_MODEL:-small}）"
+  fi
+  python "$QC" "${QC_ARGS[@]}" || true
   python - <<'PY' > ../.redo_strong.txt 2>/dev/null || true
 import csv, os
 thr = float(os.environ.get("SNR_MIN", "32"))
@@ -295,7 +316,7 @@ while IFS= read -r f; do
   else
     mkdir -p "$MP3DIR/$chap"
     if ffmpeg -nostdin -loglevel error -y -i "$f" \
-         -codec:a libmp3lame -b:a 64k -ac 1 \
+         -codec:a libmp3lame -b:a "${MP3_BITRATE}k" -ac 1 \
          -metadata title="$title" -metadata album="$ALBUM" \
          -metadata artist="$ARTIST" -metadata album_artist="$ARTIST" \
          -metadata track="$track" -metadata disc="$disc" \
@@ -345,8 +366,10 @@ PY
 # ---------- 阶段 5：自检 ----------
 say "阶段 5/5  自检"
 
-python - "$AUDIO" "$WAVCLEAN" "$MP3DIR" "${EP:-0}" <<'PY'
-import sys, wave, contextlib, pathlib, re
+python - "$AUDIO" "$WAVCLEAN" "$MP3DIR" "${EP:-0}" "$MP3_BITRATE" <<'PY'
+import sys, wave, contextlib, pathlib
+
+kbps = float(sys.argv[5]) if len(sys.argv) > 5 and sys.argv[5] else 64.0
 
 def total_seconds(d, ext, skip_cache=True):
     tot, n = 0.0, 0
@@ -359,7 +382,7 @@ def total_seconds(d, ext, skip_cache=True):
                 tot += w.getnframes() / w.getframerate()
         else:
             mb = p.stat().st_size / 1024 / 1024
-            tot += mb * 8 * 1024 / 64      # 64kbps 反推秒数
+            tot += mb * 8 * 1024 / kbps     # 按实际码率反推秒数
     return n, tot
 
 raw_n, raw_s = total_seconds(sys.argv[1], '.wav')
@@ -368,13 +391,23 @@ mp3_n, mp3_s = total_seconds(sys.argv[3], '.mp3')
 
 print('  原始 wav : %3d 个  %5.2f 小时' % (raw_n, raw_s / 3600))
 print('  降噪 wav : %3d 个  %5.2f 小时' % (clean_n, clean_s / 3600))
-print('  mp3      : %3d 个  %5.2f 小时' % (mp3_n, mp3_s / 3600))
-expect = int(sys.argv[4]) if len(sys.argv) > 4 else 0
-ok = raw_n == clean_n == mp3_n and (expect <= 0 or raw_n == expect)
+print('  mp3      : %3d 个  %5.2f 小时（按 %gkbps 反推）' % (mp3_n, mp3_s / 3600, kbps))
+expect = int(sys.argv[4]) if len(sys.argv) > 4 and sys.argv[4] else 0
+same = raw_n == clean_n == mp3_n
+count_ok = (expect <= 0) or (raw_n == expect)
+ok = same and count_ok
 print()
-print('  篇数 %s（实际 %d，期望 %s）' % ('一致' if ok else '不一致，见表',
+print('  篇数 %s（实际 %d，期望 %s）' % ('一致' if ok else '不一致',
       raw_n, expect if expect > 0 else '未指定（看文稿数）'))
 print('  时长差 %.1f 秒（降噪不改变长度，应为 0 附近）' % (clean_s - raw_s))
+if not ok:
+    print()
+    print('  !! 自检没过，先别当成品交付：')
+    if not same:
+        print('     raw/clean/mp3 三个数字不相等 → 有篇在降噪或转码阶段失败，看上面日志里的 "!" 行')
+    if not count_ok:
+        print('     篇数与文稿数不符 → 有篇没合成出来，用 ONLY=<集号> 单篇重跑')
+    sys.exit(1)
 PY
 
 echo

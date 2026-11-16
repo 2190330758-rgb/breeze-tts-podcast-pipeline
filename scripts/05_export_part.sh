@@ -38,11 +38,22 @@ WAVCLEAN="../wav_clean"
 MP3DIR="../mp3"
 SIL_MAX="${SIL_MAX:-2.5}"
 
+# 专辑名/主播名/码率/降噪链统一从 config 读，与 run_all.sh 保持一致。
+# 不要在这里写死：换个用户就是别人的节目名，改码率还得改两处。
+_HERE="$(cd "$(dirname "$0")" && pwd)"
+for _c in "$_HERE/../config/quality.env" "$_HERE/../config/book.env"; do
+  if [ -f "$_c" ]; then . "$_c"; fi
+done
 # 与 run_all.sh 完全一致的降噪链：level=0 必须保留，否则 alimiter 会自动拉高
 # 音量，破坏全书音量一致性
-DENOISE="highpass=f=75,afftdn=nr=6:nf=-50,alimiter=limit=0.95:level=0"
-ALBUM="产品和运营那些事"
-ARTIST="主播"
+if [ "${DENOISE_MODE:-std}" = "strong" ]; then
+  DENOISE="${DENOISE_STRONG:-highpass=f=70,anlmdn=s=7:p=0.002:r=0.002:m=15,afftdn=nr=12:nf=-45:tn=1,alimiter=limit=0.95:level=0}"
+else
+  DENOISE="${DENOISE_STD:-highpass=f=75,afftdn=nr=6:nf=-50,alimiter=limit=0.95:level=0}"
+fi
+ALBUM="${ALBUM:-未命名专辑}"
+ARTIST="${ARTIST:-主播}"
+MP3_BITRATE="${MP3_BITRATE:-64}"
 LIST="../.export_ok.txt"
 
 say() { echo; echo "=============================================================="; echo "  $*"; echo "=============================================================="; }
@@ -207,7 +218,7 @@ while IFS= read -r rel; do
   else
     mkdir -p "$MP3DIR/$chap"
     if nice -n 19 ffmpeg -nostdin -loglevel error -y -i "$f" \
-         -codec:a libmp3lame -b:a 64k -ac 1 \
+         -codec:a libmp3lame -b:a "${MP3_BITRATE}k" -ac 1 \
          -metadata title="$title" -metadata album="$ALBUM" \
          -metadata artist="$ARTIST" -metadata album_artist="$ARTIST" \
          -metadata track="$track" -metadata disc="$disc" \

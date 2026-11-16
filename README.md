@@ -16,7 +16,7 @@
 | 直接听成品（66 篇 14.5 小时） | [Releases](../../releases) 下载 mp3 包 |
 | 想先听听"我的内容用这个声音讲是什么感觉" | [阶段 3：音色 demo](#音色是设计出来的不是配出来的) |
 | 自己跑一遍（3 篇样例，约 1.5 小时、¥2） | 往下看「最快上手」 |
-| 搞明白为什么会截断 / 为什么会突然静音 | [`references/03_坑位手册.md`](references/03_坑位手册.md)（24 条） |
+| 搞明白为什么会截断 / 为什么会突然静音 | [`references/03_坑位手册.md`](references/03_坑位手册.md)（28 条） |
 | 租哪张卡、多少钱、怎么注册开机 | [`references/05_云端机清单.md`](references/05_云端机清单.md) |
 | 长播客和短句口播的切法有什么不同 | [`references/09_场景与切分.md`](references/09_场景与切分.md) |
 
@@ -58,11 +58,13 @@ cd breeze-tts-podcast-pipeline
 
 # 5) 选场景（决定切分）+ 生成 session.env
 cp config/presets/podcast_long.env config/session.env
-#    访谈后还要改：VOICE_DESC / TONE / INTRO_LINE / ALBUM / ARTIST
+cp config/book.env.example config/book.env      # 专辑名/主播名，记得改成你自己的
+#    访谈后还要改：VOICE_DESC / TONE / INTRO_LINE
 
-# 6) 准备样例文稿（samples 是平铺文件，必须放进章节目录才会被扫描）
+# 6) 准备样例文稿（平铺也认，但放进章节目录更清楚）
 mkdir -p ../manuscript/第01章_样例
 cp samples/*.txt ../manuscript/第01章_样例/
+#    自己的文稿同理：一个 txt = 一集，直接拖进 ../manuscript/ 也可以
 
 # 7) 设计音色：一次出 3 个不同方向，听完再定
 python scripts/10_voice_design.py \
@@ -85,7 +87,7 @@ python scripts/03_export_delivery.py
 python scripts/09_verify_delivery.py
 ```
 
-跑完在 `/root/autodl-tmp/` 下得到 `audio_mp3_<日期>.zip` 和 `音频清单.csv`。
+跑完在 `/root/autodl-tmp/` 下得到 `audio_mp3_<日期>.zip`、`音频清单.csv` 和 `交付说明.md`（专辑名/码率/篇数一页纸）。
 
 > 完整的分阶段协议（含每步话术、红线、异常处置）在
 > [`references/00_分步执行协议.md`](references/00_分步执行协议.md)。
@@ -100,7 +102,7 @@ references/         11 篇文档
   00_分步执行协议    八阶段细节、话术、红线（开工第一份）
   01_环境与镜像      开机、装依赖、下权重
   02_参数定稿        语气 / 切分 / 气口
-  03_坑位手册        24 条，症状→根因→修法→验证
+  03_坑位手册        28 条，症状→根因→修法→验证
   04_质量校验        三层检查在查什么
   05_云端机清单      选机、注册开机全流程、比价方法
   06_故障排查速查    按报错关键词查

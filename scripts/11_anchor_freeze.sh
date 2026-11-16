@@ -118,10 +118,14 @@ UP="${UPSTREAM:-$(cd "$PROJ/.." && pwd)/breeze-tts}"
 if [ -d "$MODEL" ] && [ -d "$UP" ]; then
   # 复检必须用与全量相同的 instruction，否则"变了"分不清是锚点漂还是指令不同
   if [ -f "$SESS" ]; then . "$SESS"; fi
+  # --temperature 必须显式传：不传时 10 会用它自己的默认 0.6，并把这个值
+  # 回写进 session.env。用户在 demo 阶段把 TEMP 调到 0.55 的话，固化这一步
+  # 会被悄悄改回 0.6，全量温度就与 demo 不一致了（正是红线 R2 要防的）。
   python "$PROJ/scripts/10_voice_design.py" \
     --model "$MODEL" --upstream "$UP" \
     --mode refine --ref "$VDIR/ref.wav" \
     --desc "${VOICE_DESC:-}" --tone "${TONE:-}" \
+    --temperature "${TEMP:-0.6}" \
     --out "$VDIR/verify" --count 1 --seconds 8 2>&1 | tail -20
   echo
   echo "把 verify/ 里这段和刚才选中的那段连着听："

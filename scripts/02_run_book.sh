@@ -21,18 +21,28 @@ echo "=============================================================="
 echo "  开跑前检查"
 echo "=============================================================="
 
+# setup 只给"当时已存在"的 config 建软链。若 session.env 是后来才建的，
+# $ROOT/config 里还没有它，这里补一条链，否则 run.sh 的 ../config 读不到。
+# 必须放在下面的 source 之前：否则首次补链那一轮 source 什么也读不到，
+# TONE 是空的（会误报"TONE 为空"），打印的切分/温度也不是 session 里的值。
+if [ ! -e "$ROOT/config/session.env" ] && [ -f "$HERE/config/session.env" ]; then
+  ln -sfn "$HERE/config/session.env" "$ROOT/config/session.env"
+  echo "  已补软链 $ROOT/config/session.env → 仓库 config/（唯一真源）"
+fi
+
+# book.env 是个人配置（专辑名/主播名），和 session.env 一样不进 git。
+# 首次跑时从 example 复制一份，否则 ID3 里会是兜底值「未命名专辑」。
+if [ ! -f "$ROOT/config/book.env" ] && [ -f "$HERE/config/book.env.example" ]; then
+  cp "$HERE/config/book.env.example" "$ROOT/config/book.env"
+  echo "  已生成 $ROOT/config/book.env —— 默认专辑名是「你的节目名」，记得改成你自己的"
+fi
+
 # 参数加载顺序（后者覆盖前者）：阈值 → 预设 → 用户答案 → 专辑信息
 # set -e 下不能用 `[ -f x ] && . x`（文件不存在会判失败直接退出）
 for _c in quality voice session book; do
   _f="$ROOT/config/$_c.env"
   if [ -f "$_f" ]; then . "$_f"; fi
 done
-# setup 只给"当时已存在"的 config 建软链。若 session.env 是后来才建的，
-# $ROOT/config 里还没有它，这里补一条链，否则 run.sh 的 ../config 读不到。
-if [ ! -e "$ROOT/config/session.env" ] && [ -f "$HERE/config/session.env" ]; then
-  ln -sfn "$HERE/config/session.env" "$ROOT/config/session.env"
-  echo "  已补软链 $ROOT/config/session.env → 仓库 config/（唯一真源）"
-fi
 
 if [ ! -f "$ROOT/config/session.env" ]; then
   echo "! 缺 config/session.env：音色与切分还没定。"

@@ -101,10 +101,21 @@ def char_count(s: str) -> int:
 
 
 def find_text_for(rel: Path, manuscript: Path) -> str | None:
-    """按 <章目录>/<集号>_<标题>.wav 去文稿目录找同名 .txt。"""
+    """按 <章目录>/<集号>_<标题>.wav 去文稿目录找同名 .txt。
+
+    精确路径对不上时再退两步找，否则 chars=0 → ratio=0 → 整篇被跳过，
+    截断检查会静默失效（章目录名被 clean_dir_name 改过时就会这样）。
+    """
     p = manuscript / rel.with_suffix(".txt")
     if p.exists():
-        return p.read_text(encoding="utf-8")
+        return p.read_text(encoding="utf-8", errors="replace")
+    hits = list(manuscript.rglob(rel.stem + ".txt"))
+    if hits:
+        return hits[0].read_text(encoding="utf-8", errors="replace")
+    num = rel.stem.split("_")[0]
+    hits = [q for q in manuscript.rglob("*.txt") if q.stem.split("_")[0] == num]
+    if len(hits) == 1:
+        return hits[0].read_text(encoding="utf-8", errors="replace")
     return None
 
 
@@ -120,6 +131,10 @@ def main() -> int:
     ap.add_argument("--silence-dbfs", type=float, default=-45.0, help="静音判定阈值（dBFS）")
     ap.add_argument("--snr-min", type=float, default=32.0, help="SNR 下限，低于此值报底噪偏强")
     ap.add_argument("--ratio-tol", type=float, default=0.25, help="时长偏离基准的容差（0.25=25%%）")
+    ap.add_argument("--ratio-low", type=float, default=0.72,
+                    help="绝对下限：实际时长/预期时长 低于此值即判截断（防系统性统一削短）")
+    ap.add_argument("--ratio-high", type=float, default=1.45,
+                    help="绝对上限：高于此值判异常偏长")
     ap.add_argument("--asr", action="store_true", help="开启 ASR 回环校验（需 faster-whisper）")
     ap.add_argument("--asr-model", default="small", help="ASR 模型规格：tiny/base/small/medium")
     ap.add_argument("--asr-lang", default="zh", help="ASR 语言")
@@ -158,13 +173,24 @@ def main() -> int:
         print(f"  {rel.as_posix():<46} {dur/60:5.1f}分  静音{sil:4.1f}s  SNR{snr:5.1f}dB"
               + (f"  ratio{ratio:4.2f}" if ratio else ""), flush=True)
 
-    # ---------- 相对截断判断 ----------
+    # ---------- 截断判断：绝对区间 + 相对中位数，两条都要有 ----------
+    # 只用相对判断的话，"所有篇被同一个 bug 统一削短"这种情况会全部漏掉：
+    # 20 篇 ratio 一起变成 0.3，中位数也是 0.3，偏离度 0 → 判定无异常。
     ratios = [r["ratio"] for r in rows if r["ratio"] > 0]
     base = float(np.median(ratios)) if ratios else 1.0
 
     bad_trunc, bad_sil, bad_snr = [], [], []
     for r in rows:
-        if r["ratio"] > 0 and abs(r["ratio"] / base - 1.0) > args.ratio_tol:
+        why = ""
+        if r["ratio"] > 0:
+            if r["ratio"] < args.ratio_low:
+                why = "偏短（%.2f < %.2f，疑似整段被削）" % (r["ratio"], args.ratio_low)
+            elif r["ratio"] > args.ratio_high:
+                why = "偏长（%.2f > %.2f）" % (r["ratio"], args.ratio_high)
+            elif abs(r["ratio"] / base - 1.0) > args.ratio_tol:
+                why = "偏离同批中位数 %.2f 超 %d%%" % (base, round(args.ratio_tol * 100))
+        if why:
+            r["why"] = why
             bad_trunc.append(r)
         if r["sil"] > args.max_silence:
             bad_sil.append(r)
@@ -208,7 +234,8 @@ def main() -> int:
     L.append(f"- 检查目录：`{root}`")
     L.append(f"- 篇数：**{len(rows)}**，总时长 **{total_min/60:.2f} 小时**")
     L.append(f"- 判据：静音 ≤{args.max_silence}s / SNR ≥{args.snr_min}dB / "
-             f"时长偏离基准 ≤±{int(args.ratio_tol*100)}%（基准 ratio={base:.2f}）")
+             f"时长比在 {args.ratio_low}~{args.ratio_high} 之间，"
+             f"且偏离基准 ≤±{int(args.ratio_tol*100)}%（基准 ratio={base:.2f}）")
     L.append("")
     for name, items, msg in [
         ("① 截断 / 时长异常", bad_trunc, "这些篇的时长与文字量明显不匹配，优先怀疑生成被削断或文字缺失"),
@@ -222,13 +249,14 @@ def main() -> int:
         else:
             L.append(msg + "：")
             L.append("")
-            L.append("| 篇 | 时长 | 静音 | 位置 | SNR | ratio | 覆盖率 |")
-            L.append("|---|---|---|---|---|---|---|")
+            L.append("| 篇 | 时长 | 静音 | 位置 | SNR | ratio | 覆盖率 | 判定 |")
+            L.append("|---|---|---|---|---|---|---|---|")
             for r in items:
-                L.append("| `{}` | {:.1f}分 | {:.1f}s | {}:{:02d} | {:.1f}dB | {:.2f} | {} |".format(
+                L.append("| `{}` | {:.1f}分 | {:.1f}s | {}:{:02d} | {:.1f}dB | {:.2f} | {} | {} |".format(
                     r["rel"], r["dur"] / 60, r["sil"],
                     int(r["sil_at"] // 60), int(r["sil_at"] % 60), r["snr"], r["ratio"],
-                    f"{r['cover']*100:.1f}%" if r["cover"] is not None else "—"))
+                    f"{r['cover']*100:.1f}%" if r["cover"] is not None else "—",
+                    r.get("why") or "—"))
         L.append("")
 
     L.append("## 全部篇目")
@@ -259,7 +287,10 @@ def main() -> int:
             w = csv.DictWriter(fh, fieldnames=["rel", "dur", "chars", "expect", "ratio", "sil", "sil_at", "snr", "cover"])
             w.writeheader()
             for r in rows:
-                w.writerow({k: (round(v, 3) if isinstance(v, float) else v) for k, v in r.items()})
+                # 只写 fieldnames 里有的键：r 里还有 why 这类辅助字段，
+                # 直接塞进去 DictWriter 会抛 ValueError
+                w.writerow({k: (round(v, 3) if isinstance(v, float) else v)
+                            for k, v in r.items() if k in w.fieldnames})
         print(f"  明细已写入 {args.csv}")
 
     hard = len(bad_trunc) + len(bad_sil) + len(bad_cover)
@@ -270,6 +301,14 @@ def main() -> int:
         print("   · 漏字 → P4/P17，先降 UNIT_CHARS 再试")
         print("   · 底噪 → 把 config/quality.env 的 DENOISE_MODE 改成 strong 后重新降噪")
         return 1
+    if bad_snr:
+        # 底噪不阻断出包（stage 2.5 已经用强档重做过一轮），但不能说"全部通过"
+        print(f"\n  截断/静音/漏字 三类通过；底噪仍有 {len(bad_snr)} 篇偏强（SNR < "
+              f"{args.snr_min:.0f}dB）。可以先出包，也可以把 config/quality.env 的 "
+              f"DENOISE_MODE 改成 strong 再重降一遍。")
+        print("  偏强的篇：" + "、".join(r["rel"].split("/")[-1] for r in bad_snr[:5])
+              + ("…" if len(bad_snr) > 5 else ""))
+        return 0
     print("\n  四类检查全部通过，可以出包。")
     return 0
 

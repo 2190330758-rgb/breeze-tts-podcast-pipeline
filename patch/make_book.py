@@ -68,34 +68,33 @@ DEFAULT_VOICE = "自然平稳的中等音色，吐字清楚，不要播音腔，
 
 # ---------------- 片头 / 片尾 ----------------
 # 文案由 session.env 的 INTRO_LINE / OUTRO_NEXT / OUTRO_END 提供（支持 {title} {next_q}）。
-# 显式设为空字符串 = 不念这一段；未设置环境变量才用下面的默认值（向后兼容）。
-# 这么改的原因：原来写死"这里是产品和运营那些事""路上这十几分钟"，
-# 换个节目、或每集只有 8 分钟时，片头会念错节目名和错误时长。
-_INTRO_DEFAULT = (
-    "路上这十几分钟，让我们聊聊产品和运营。"
-    "这里是产品和运营那些事。"
-    "这一节我们聊：{title}。"
+# 三者的语义统一为：
+#   未设置该环境变量 / 设成空串  → 都不念（默认就是不出片头片尾）
+#   设了非空文案                → 照文案念，{title} {next_q} 会被替换
+# 为什么默认改成"不念"：原来这里写死"这里是产品和运营那些事""路上这十几分钟"，
+# 换个人用、或每集只有 8 分钟时，片头会念错节目名和错误时长；而且文档写的是
+# "不填就不念"，与代码行为正好相反，空白执行者会据此判断错。
+_INTRO_DEFAULT = ""
+# 想用一套固定措辞的话，把下面这句粘进 config/session.env 的 INTRO_LINE 里，
+# 再把节目名换成你自己的（注意只有 {title} {next_q} 两个占位符会被替换）：
+#   "路上这十几分钟，让我们聊聊。这里是你的节目名。这一节我们聊：{title}。"
+_INTRO_EXAMPLE = (
+    "路上这十几分钟，让我们聊聊。"
+    "这里是你的节目名。这一节我们聊：{title}。"
 )
-# 备用措辞（想换时改 INTRO_LINE 即可，片头只生成一次，重跑成本极低）
-#   "路上的这点时间，正好聊透产品和运营。这里是产品和运营那些事。这一节：{title}。"
 
 _env_intro = os.environ.get("INTRO_LINE")
 INTRO_LINE = _INTRO_DEFAULT if _env_intro is None else _env_intro
 
-INTRO_VARIANTS = [INTRO_LINE]
+INTRO_VARIANTS = [INTRO_LINE] if INTRO_LINE else []
 
 # 片尾：不复述"下一节我们聊某某"，而是先收住本节，再用一个问句把下一节勾出来。
 # {title}=本节标题，{next_q}=下一节标题改写的问句
-_OUTRO_NEXT_DEFAULT = (
-    "这一节，我们聊的是{title}。"
-    "{next_q}"
-    "这个问题，我们下期接着聊。产品和运营那些事，我们下期再见。"
-)
-_OUTRO_END_DEFAULT = (
-    "这一节，我们聊的是{title}。"
-    "到这儿，产品和运营那些事就讲完了。"
-    "路上这十几分钟，陪你走到这儿。"
-    "聊透产品和运营，我们下次再见。"
+_OUTRO_NEXT_DEFAULT = ""
+_OUTRO_END_DEFAULT = ""
+_OUTRO_EXAMPLE = (
+    "这一节，我们聊的是{title}。{next_q}"
+    "这个问题，我们下期接着聊。"
 )
 _env_on = os.environ.get("OUTRO_NEXT")
 _env_oe = os.environ.get("OUTRO_END")
@@ -141,11 +140,28 @@ def clean_dir_name(name: str) -> str:
     return s.strip("_")
 
 
+FLAT_CHAPTER = "第01章"
+
+
 def discover(src: Path) -> list[dict]:
-    """扫描目录树，返回按章节/小节排序的清单。"""
+    """扫描目录树，返回按章节/小节排序的清单。
+
+    支持两种摆放，避免"文稿平铺就报没找到"：
+      分章  manuscript/第01章_开场/01_标题.txt
+      平铺  manuscript/01_标题.txt        → 整体当「第01章」处理
+    """
     items: list[dict] = []
     chapters = sorted([d for d in src.iterdir() if d.is_dir()])
+    loose = sorted([f for f in src.iterdir()
+                    if f.is_file() and f.suffix.lower() == ".txt"])
+    if loose:
+        print(f"  [提示] {src} 下有 {len(loose)} 个 txt 是平铺的，"
+              f"统一按「{FLAT_CHAPTER}」处理；想分章请放进子目录")
+        chapters = [src] + chapters
     for ch_dir in chapters:
+        flat = (ch_dir == src)
+        chapter_dir_name = FLAT_CHAPTER if flat else ch_dir.name
+        chapter_clean = clean_dir_name(chapter_dir_name)
         files = sorted([f for f in ch_dir.iterdir() if f.suffix.lower() == ".txt"])
         for f in files:
             stem = f.stem
@@ -157,12 +173,12 @@ def discover(src: Path) -> list[dict]:
             safe = re.sub(r'[\\/:*?"<>|]', "_", title)
             out_name = f"{num}_{safe}.wav" if num else f"{safe}.wav"
             items.append({
-                "chapter_dir": ch_dir.name,
-                "chapter": clean_dir_name(ch_dir.name),
+                "chapter_dir": chapter_dir_name,
+                "chapter": chapter_clean,
                 "num": num,
                 "title": title,
                 "src": f,
-                "out": Path(clean_dir_name(ch_dir.name)) / out_name,
+                "out": Path(chapter_clean) / out_name,
             })
     return items
 
@@ -319,12 +335,14 @@ def main() -> None:
     # 改写后缓存键和请求体都会跟着变，旧句子缓存不会误命中。
     base_instr = args.instruction.strip()
     if args.tone.strip():
-        args.instruction = base_instr + args.tone.strip()
+        # 与 scripts/10_voice_design.py 的拼法必须逐字一致（都是「，」连接），
+        # 否则 demo 听的是 A 指令、全量用的是 B 指令，音色对不上还查不出原因
+        args.instruction = (base_instr + "，" + args.tone.strip()).strip("，")
         print(f"\n[语气] 在默认音色描述后追加：{args.tone.strip()}")
     # 片头/片尾单独一套：开场要提气，不该跟着正文"收着"
     intro_instr = args.instruction
     if args.intro_tone.strip():
-        intro_instr = base_instr + args.intro_tone.strip()
+        intro_instr = (base_instr + "，" + args.intro_tone.strip()).strip("，")
         print(f"[语气] 片头片尾单独用：{args.intro_tone.strip()}")
 
     # 双分支 CFG：两个强度必须成对出现，否则 prepare_inputs 会退回单分支、白调

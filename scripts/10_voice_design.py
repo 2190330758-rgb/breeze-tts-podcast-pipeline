@@ -279,7 +279,14 @@ def main() -> int:
             else:
                 lines.append(new)
         sess.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        print(f"已写入 {sess.relative_to(proj)}：TEMP={kv['TEMP']}，VOICE_DESC=「{kv['VOICE_DESC'][:30]}…」")
+        # 多方向（--desc-set）时 descs 非空、kv 里没有 VOICE_DESC，
+        # 直接取 kv['VOICE_DESC'] 会 KeyError，demo 明明跑完了却报失败。
+        if "VOICE_DESC" in kv:
+            print(f"已写入 {sess.relative_to(proj)}：TEMP={kv['TEMP']}，"
+                  f"VOICE_DESC=「{kv['VOICE_DESC'][:30]}…」")
+        else:
+            print(f"已写入 {sess.relative_to(proj)}：TEMP={kv['TEMP']}")
+            print("  音色描述暂不写回——多方向候选时按你选中的那个定（下一步固化会写）")
 
     print("选定了就跑固化（把这段变成正式锚点，并验证自举后音色没漂）：")
     print(f"  bash scripts/11_anchor_freeze.sh {out_dir}/c02.wav")

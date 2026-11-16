@@ -8,7 +8,7 @@
 
 用法：
     python scripts/06_retag_artist.py --in audio_mp3_20261116.zip --out new.zip --artist 主播
-    python scripts/06_retag_artist.py --in new.zip --artist 主播 --album 产品和运营那些事
+    python scripts/06_retag_artist.py --in new.zip --artist 主播 --album 你的节目名
 
 注意：
   · 新值必须**不短于**原值能容纳的字节空间；中文按 UTF-8 每字 3 字节

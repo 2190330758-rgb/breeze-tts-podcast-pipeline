@@ -79,7 +79,7 @@ cp config/presets/podcast_long.env config/session.env   # 落地某套预设
 | 现象 | 去哪 |
 |---|---|
 | 报错 / 退出 / 卡住 / OOM | `references/06_故障排查速查.md`（按报错关键词查） |
-| 能跑完但**听感不对**（截断/空白/粘连/播音腔/音色漂） | `references/03_坑位手册.md`（P1~P24，每条有症状/根因/修法/验证） |
+| 能跑完但**听感不对**（截断/空白/粘连/播音腔/音色漂） | `references/03_坑位手册.md`（P1~P28，每条有症状/根因/修法/验证） |
 | 能跑完但**数字不对**（少篇/时长异常/标签乱/底噪高） | 跑 `scripts/12_qc_report.py`，看它报哪一类 |
 
 ## 6. 关键数字
@@ -98,10 +98,10 @@ cp config/presets/podcast_long.env config/session.env   # 落地某套预设
 
 | 文件 | 什么时候读 |
 |---|---|
-| `references/00_分步执行协议.md` | **开工第一份**：8 阶段细节、话术、红线 |
+| `references/00_分步执行协议.md` | **开工第一份**：十阶段（0~8，含 2B）细节、话术、红线 |
 | `references/01_环境与镜像.md` | 开机、装依赖、下权重 |
 | `references/02_参数定稿.md` | 要动语气/切分/气口 |
-| `references/03_坑位手册.md` | 听感不对时（24 个坑） |
+| `references/03_坑位手册.md` | 听感不对时（28 个坑） |
 | `references/04_质量校验.md` | 搞清三层检查在查什么 |
 | `references/05_云端机清单.md` | 选机器、注册开机全流程、比价方法 |
 | `references/06_故障排查速查.md` | 看到报错 |

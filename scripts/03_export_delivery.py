@@ -143,6 +143,9 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="降噪 + 转 mp3 + 打包 + 清单")
     ap.add_argument("--root", default="/root/autodl-tmp", help="数据根目录")
     ap.add_argument("--mp3-only", action="store_true", help="跳过降噪，直接从未降噪 wav 转 mp3")
+    ap.add_argument("--re-denoise", action="store_true",
+                    help="强制对全部 wav 重新跑降噪（默认若 wav_clean 已存在且比 audio_final 新则直接复用，"
+                         "以保留 run_all.sh 阶段 2.5 对低 SNR 篇自动升档的强降噪结果）")
     ap.add_argument("--no-zip", action="store_true", help="不打包")
     ap.add_argument("--date", default=date.today().strftime("%Y%m%d"))
     args = ap.parse_args()
@@ -180,18 +183,23 @@ def main() -> int:
         track, title = split_name(base)
         disc = disc_of(chap)
 
-        # 1) 降噪
+        # 1) 降噪（默认复用 run_all.sh 已产出的 wav_clean，避免把阶段 2.5 强降噪成果覆盖回轻档）
         src = f
         if not args.mp3_only:
             out_w = wav_clean / rel
             out_w.parent.mkdir(parents=True, exist_ok=True)
-            ok = run(["ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-i", str(f),
-                      "-af", cfg["DENOISE"], "-ar", "24000", "-ac", "1",
-                      "-c:a", "pcm_s16le", str(out_w)], f"降噪 {rel}")
-            if not ok:
-                fail.append(str(rel))
-                continue
-            src = out_w
+            if (not args.re_denoise and out_w.exists()
+                    and out_w.stat().st_size > 1024
+                    and out_w.stat().st_mtime >= f.stat().st_mtime):
+                src = out_w
+            else:
+                ok = run(["ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-i", str(f),
+                          "-af", cfg["DENOISE"], "-ar", "24000", "-ac", "1",
+                          "-c:a", "pcm_s16le", str(out_w)], f"降噪 {rel}")
+                if not ok:
+                    fail.append(str(rel))
+                    continue
+                src = out_w
 
         # 2) 转 mp3 + 七个标签
         out_m = (mp3_dir / rel).with_suffix(".mp3")

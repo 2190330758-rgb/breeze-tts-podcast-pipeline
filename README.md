@@ -32,7 +32,7 @@
 | **切分** | 长播客按 240 字跨段合并（句间连贯）；短句逐句独立 | 长播客被切成"一句一句念"，短句被连成一大段 |
 | **质量** | 三层拦截：单元级换种子 / 篇级静音体检 / 交付级 CRC+篇数 | 带 32 秒静音的版本上线 |
 
-再往下的 24 个坑（窗口溢出、元组解包 bug、-56dBFS 假静音、孤儿文件混包、底噪、音色自举漂移……）
+再往下的 28 个坑（窗口溢出、元组解包 bug、-56dBFS 假静音、孤儿文件混包、底噪、音色自举漂移……）
 全部写在 [`references/03_坑位手册.md`](references/03_坑位手册.md)，每条都是「症状 → 根因 → 修法 → 怎么验证修好了」。
 
 ---
@@ -77,12 +77,13 @@ python scripts/10_voice_design.py \
 # 8) 满意了就固化（顺带做自举复检，确认音色没漂）
 bash scripts/11_anchor_freeze.sh ../voice/candidates/<时间戳>/c02.wav
 
-# 9) 用正式切分跑完整一篇，听连贯性（不是只跑 200 字）
+# 9) 用正式切分跑你的第一篇前 2~3 个单元（约 600 字），听跨单元连贯性
 bash scripts/01_smoke_test.sh
+#    （想直接跑完整第 01 篇也可：ONLY=01 bash scripts/02_run_book.sh）
 
 # 10) 全量 + 质检 + 出包
 nohup bash scripts/02_run_book.sh > ../run_all.log 2>&1 &
-python scripts/12_qc_report.py --audio ../audio_final --manuscript ../manuscript
+python scripts/12_qc_report.py --audio ../wav_clean --manuscript ../manuscript
 python scripts/03_export_delivery.py
 python scripts/09_verify_delivery.py
 ```
@@ -97,9 +98,9 @@ python scripts/09_verify_delivery.py
 ## 目录
 
 ```
-SKILL.md            技能入口：6 条铁律 + 八阶段流程 + 场景映射表
+SKILL.md            技能入口：6 条铁律 + 十阶段流程 + 场景映射表
 references/         11 篇文档
-  00_分步执行协议    八阶段细节、话术、红线（开工第一份）
+  00_分步执行协议    十阶段细节、话术、红线（开工第一份）
   01_环境与镜像      开机、装依赖、下权重
   02_参数定稿        语气 / 切分 / 气口
   03_坑位手册        28 条，症状→根因→修法→验证

@@ -185,6 +185,37 @@ while : ; do
 done
 
 # ---------- 阶段 1.6：清理孤儿降噪件 ----------
+# 若设置了 ONLY（单篇试跑或单篇返工重跑）且未要求 FULL_PACK=1：
+# 只针对指定篇完成合成+静音体检+单篇降噪/转码更新，然后直接结束，
+# 避免把全书重新打包一遍，更避免阶段 5 拿单篇数量去比全书总篇数（1 != 66）而报错 exit 1。
+if [ -n "${ONLY:-}" ] && [ "${FULL_PACK:-0}" != "1" ]; then
+  say "单篇模式（ONLY=$ONLY）：更新对应降噪 wav 与 mp3"
+  mkdir -p "$WAVCLEAN" "$MP3DIR"
+  python - "$AUDIO" "$WAVCLEAN" "$MP3DIR" "$ONLY" <<'PY'
+import sys, pathlib
+audio, wavclean, mp3dir, only_raw = (
+    pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]),
+    pathlib.Path(sys.argv[3]), sys.argv[4],
+)
+keys = [k.strip() for k in only_raw.split(",") if k.strip()]
+for p in sorted(audio.rglob("*.wav")):
+    if "_cache" in p.parts or p.name.endswith(".tmp.wav"):
+        continue
+    num = p.stem.split("_")[0]
+    if any(num.startswith(k) or num == k for k in keys):
+        rel = p.relative_to(audio)
+        for tgt in (wavclean / rel, (mp3dir / rel).with_suffix(".mp3")):
+            if tgt.exists():
+                tgt.unlink()
+        print(f"  ✓ 已生成：{p}")
+PY
+  echo
+  echo "单篇模式完成（ONLY=$ONLY）。"
+  echo "  · 若是阶段 4 小样验证：直接试听上面打印的 wav 路径"
+  echo "  · 若是阶段 6 单篇返工：接着跑 python scripts/03_export_delivery.py 即可只补齐该篇并重新出包"
+  exit 0
+fi
+
 # scan_silence.py --fix 只删 audio_final 里的坏片，wav_clean/ 和 mp3/ 里对应的
 # 旧文件还留着。阶段 2/3 见到目标文件已存在（-s 判断）就跳过，于是新合成的
 # 干净版进不了交付包，而阶段 5 自检只看篇数和时长，会显示“一切正常”。

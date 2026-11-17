@@ -105,6 +105,60 @@ OUTRO_END = _OUTRO_END_DEFAULT if _env_oe is None else _env_oe
 WH_WORDS = ("怎样", "怎么", "如何", "为什么", "什么", "哪些", "哪里", "哪", "多少", "谁")
 AB_NOT = re.compile(r"(赚不赚|是不是|能不能|要不要|有没有|会不会|值不值|对不对)")
 
+# 段落级局部语气标记：段首写 【语气：放缓一点，像在回忆】 或 [语气: ...]
+# 会自动剥离标记（不念出来），并将该段的 instruction 临时切换为 base_instr + 该局部语气
+TONE_TAG_RE = re.compile(r"^\s*[【\[](?:语气|情绪)[：:]\s*([^】\]]+)[】\]]\s*")
+
+
+def split_body_with_tone(
+    text: str,
+    min_chars: int,
+    max_chars: int,
+    sentence_only: bool,
+    unit: str,
+    unit_chars: int,
+    cross_para: bool,
+    base_instr: str,
+    default_instr: str,
+) -> list[tuple[list[tuple[str, str]], str]]:
+    """按段落解析可选的 【语气：...】 标记，返回 [(单元句列表, 该单元instruction), ...]。
+
+    无标记的连续自然段照常跨段合并（保持 240 字连贯度）；
+    带 【语气：...】 的自然段剥离标记后单独成组，不与前后普通段混拼。
+    """
+    raw_paras = [p.strip() for p in re.split(r"\n\s*\n", text) if p.strip()]
+    groups: list[tuple[str | None, list[str]]] = []
+    for rp in raw_paras:
+        if rp.startswith("#"):
+            continue
+        m = TONE_TAG_RE.match(rp)
+        if m:
+            local_tone = m.group(1).strip()
+            clean_p = rp[m.end():].strip()
+            if not clean_p:
+                continue
+            groups.append((local_tone, [clean_p]))
+        else:
+            if groups and groups[-1][0] is None:
+                groups[-1][1].append(rp)
+            else:
+                groups.append((None, [rp]))
+
+    out: list[tuple[list[tuple[str, str]], str]] = []
+    for local_tone, p_list in groups:
+        block_text = "\n\n".join(p_list)
+        sub_paras = split_script(block_text, min_chars, max_chars, sentence_only=sentence_only)
+        if unit == "para":
+            sub_paras = merge_units(sub_paras, unit_chars, cross_para)
+        ins = (
+            (base_instr + "，" + local_tone).strip("，")
+            if local_tone
+            else default_instr
+        )
+        for sp in sub_paras:
+            out.append((sp, ins))
+    return out
+
 
 def spoken_title(title: str) -> str:
     """把文件名里的标题转成适合朗读的形式。
@@ -190,7 +244,8 @@ def text_stats(path: Path) -> tuple[str, int]:
     except UnicodeDecodeError:
         t = raw.decode("gbk", errors="replace")
         print(f"    !! {path.name} 不是 UTF-8，已按 GBK 兜底读取（可能有个别乱码）")
-    cn = len(re.findall(r"[\u4e00-\u9fff]", t))
+    t_clean = re.sub(r"(?m)^\s*[【\[](?:语气|情绪)[：:][^】\]]+[】\]]\s*", "", t)
+    cn = len(re.findall(r"[\u4e00-\u9fff]", t_clean))
     return t, cn
 
 
@@ -671,13 +726,17 @@ def main() -> None:
         print(head)
         try:
             text, cn = text_stats(p["src"])
-            paras = split_script(text, args.min_chars, args.max_chars, sentence_only=args.sentence_only)
+            body_pairs = split_body_with_tone(
+                text, args.min_chars, args.max_chars,
+                sentence_only=args.sentence_only,
+                unit=args.unit, unit_chars=args.unit_chars, cross_para=args.cross_para,
+                base_instr=base_instr, default_instr=args.instruction.strip(),
+            )
 
             # ---- 拼片头 / 片尾 ----
             cur_title = spoken_title(p["title"])
             body_cn = cn
             i = pos.get(str(p["out"]), idx - 1)
-            body_paras = paras
             intro_paras: list[list[tuple[str, str]]] = []
             outro_paras: list[list[tuple[str, str]]] = []
             if not args.no_intro and INTRO_LINE.strip():
@@ -704,12 +763,14 @@ def main() -> None:
             # sent：退回逐句合成再拼静音（只有做对比时才用）
             if args.unit == "para":
                 intro_paras = merge_units(intro_paras, args.unit_chars, args.cross_para)
-                body_paras = merge_units(body_paras, args.unit_chars, args.cross_para)
                 outro_paras = merge_units(outro_paras, args.unit_chars, args.cross_para)
 
-            paras = intro_paras + body_paras + outro_paras
-            n_intro_para = len(intro_paras)
-            n_outro_para = len(outro_paras)
+            para_pairs = (
+                [(sp, intro_instr) for sp in intro_paras]
+                + body_pairs
+                + [(sp, intro_instr) for sp in outro_paras]
+            )
+            paras = [sp for sp, _ in para_pairs]
 
             n_unit = sum(len(x) for x in paras)
             if n_unit == 0:
@@ -723,13 +784,11 @@ def main() -> None:
 
             t_file = time.time()
             # 整篇铺平后一次批量合成：段落平均只有 4~5 句，按段切批永远填不满
-            # 片头片尾（首尾若干段）单独走 intro_instr，开场才有精神，正文保持平实
+            # 片头片尾走 intro_instr，正文默认走 args.instruction（若段首带 【语气：...】 则走局部语气）
             n_para = len(paras)
             flat = [
-                (pi, si, sent, punct,
-                 intro_instr if (pi < n_intro_para or pi >= n_para - n_outro_para)
-                 else args.instruction.strip())
-                for pi, para in enumerate(paras)
+                (pi, si, sent, punct, p_ins)
+                for pi, (para, p_ins) in enumerate(para_pairs)
                 for si, (sent, punct) in enumerate(para)
             ]
             t_gen = time.time()

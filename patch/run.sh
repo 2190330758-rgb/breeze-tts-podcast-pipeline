@@ -67,6 +67,13 @@ else
 fi
 if [ -n "$ONLY" ]; then
   ARGS+=(--only "$ONLY")
+  # 单篇/指定篇模式默认加 --force（除非显式设 REUSE=1）：
+  # 阶段 4 小样验证或阶段 6 坏篇重跑时，audio_final/ 里往往已有 >30s 的旧 wav，
+  # 不加 --force 会直接打印"✔ 跳过"，导致用户以为重跑了其实没动。
+  if [ "${REUSE:-0}" != "1" ] && [ "${FORCE:-0}" != "1" ]; then
+    FORCE=1
+    echo "  [单篇模式] ONLY=$ONLY 已自动开启 FORCE=1（想跳过已存在文件可设 REUSE=1）"
+  fi
 fi
 if [ -n "$TONE" ]; then
   ARGS+=(--tone "$TONE")

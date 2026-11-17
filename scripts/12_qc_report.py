@@ -96,7 +96,8 @@ def snr_db(x: np.ndarray, sr: int) -> float:
 
 
 def char_count(s: str) -> int:
-    """只数"会读出来的字"：汉字、字母、数字。标点空格不算。"""
+    """只数"会读出来的字"：汉字、字母、数字。标点空格和段首 【语气：...】 标记不算。"""
+    s = re.sub(r"(?m)^\s*[【\[](?:语气|情绪)[：:][^】\]]+[】\]]\s*", "", s)
     return len(re.findall(r"[\u4e00-\u9fff]|[A-Za-z0-9]", s))
 
 
@@ -218,6 +219,7 @@ def main() -> int:
                     segs, _ = m.transcribe(str(p), language=args.asr_lang, vad_filter=False)
                     hyp = "".join(s.text for s in segs)
                     text = find_text_for(Path(r["rel"]), args.manuscript) or ""
+                    text = re.sub(r"(?m)^\s*[【\[](?:语气|情绪)[：:][^】\]]+[】\]]\s*", "", text)
                     ref = re.sub(r"[^\u4e00-\u9fffA-Za-z0-9]", "", text)
                     hyp2 = re.sub(r"[^\u4e00-\u9fffA-Za-z0-9]", "", hyp)
                     cov = difflib.SequenceMatcher(None, ref, hyp2).ratio() if ref else 0.0
@@ -297,9 +299,9 @@ def main() -> int:
     if hard:
         print("\n  有硬伤，先别出包。修法：")
         print("   · 截断 → 查 references/03_坑位手册.md 的 P1/P2/P3")
-        print("   · 静音 → P4（换种子重做），单篇重跑：ONLY=03.01 bash scripts/02_run_book.sh")
+        print("   · 静音 → P4（换种子重做），单篇重跑：FORCE=1 SEED=2027 ONLY=03.01 bash scripts/02_run_book.sh")
         print("   · 漏字 → P4/P17，先降 UNIT_CHARS 再试")
-        print("   · 底噪 → 把 config/quality.env 的 DENOISE_MODE 改成 strong 后重新降噪")
+        print("   · 底噪 → 把 config/quality.env 的 DENOISE_MODE 改成 strong，再跑 python scripts/03_export_delivery.py --re-denoise")
         return 1
     if bad_snr:
         # 底噪不阻断出包（stage 2.5 已经用强档重做过一轮），但不能说"全部通过"

@@ -51,9 +51,9 @@ from pathlib import Path
 
 import numpy as np
 import soundfile as sf
-import torch
 
 from batch_tts import merge_units, normalize_device, pause_for, split_script, trim_edges
+from manuscripts import discover, select_episodes
 
 # 参考音色目录：固定跟着脚本走（脚本在 <根>/breeze-tts/，音色就在 <根>/voice/）。
 # 不能用 ../ 相对 cwd —— 换个目录运行就会算到别处，白跑一遍还找不到文件。
@@ -187,56 +187,6 @@ def question_from_title(title: str) -> str:
 
 
 
-def clean_dir_name(name: str) -> str:
-    """第02章_工作方法_20261110_v1.0 -> 第02章_工作方法"""
-    s = re.sub(r"_20\d{6}", "", name)
-    s = re.sub(r"_v[\d.]+$", "", s)
-    return s.strip("_")
-
-
-FLAT_CHAPTER = "第01章"
-
-
-def discover(src: Path) -> list[dict]:
-    """扫描目录树，返回按章节/小节排序的清单。
-
-    支持两种摆放，避免"文稿平铺就报没找到"：
-      分章  manuscript/第01章_开场/01_标题.txt
-      平铺  manuscript/01_标题.txt        → 整体当「第01章」处理
-    """
-    items: list[dict] = []
-    chapters = sorted([d for d in src.iterdir() if d.is_dir()])
-    loose = sorted([f for f in src.iterdir()
-                    if f.is_file() and f.suffix.lower() == ".txt"])
-    if loose:
-        print(f"  [提示] {src} 下有 {len(loose)} 个 txt 是平铺的，"
-              f"统一按「{FLAT_CHAPTER}」处理；想分章请放进子目录")
-        chapters = [src] + chapters
-    for ch_dir in chapters:
-        flat = (ch_dir == src)
-        chapter_dir_name = FLAT_CHAPTER if flat else ch_dir.name
-        chapter_clean = clean_dir_name(chapter_dir_name)
-        files = sorted([f for f in ch_dir.iterdir() if f.suffix.lower() == ".txt"])
-        for f in files:
-            stem = f.stem
-            m = re.match(r"^(\d+(?:\.\d+)?)[_\-\s]*(.*)$", stem)
-            if m:
-                num, title = m.group(1), (m.group(2) or stem)
-            else:
-                num, title = "", stem
-            safe = re.sub(r'[\\/:*?"<>|]', "_", title)
-            out_name = f"{num}_{safe}.wav" if num else f"{safe}.wav"
-            items.append({
-                "chapter_dir": chapter_dir_name,
-                "chapter": chapter_clean,
-                "num": num,
-                "title": title,
-                "src": f,
-                "out": Path(chapter_clean) / out_name,
-            })
-    return items
-
-
 def text_stats(path: Path) -> tuple[str, int]:
     raw = path.read_bytes()
     try:
@@ -250,11 +200,11 @@ def text_stats(path: Path) -> tuple[str, int]:
 
 
 def wav_ok(path: Path, min_seconds: float) -> bool:
-    if not path.exists():
+    if not path.is_file():
         return False
     try:
         info = sf.info(str(path))
-        return info.frames / info.samplerate >= min_seconds
+        return info.frames > 0 and info.frames / info.samplerate >= min_seconds
     except Exception:  # noqa: BLE001
         return False
 
@@ -272,7 +222,7 @@ def load_voice_ref(
         if ref_audio:
             raise SystemExit(f"指定的参考音频不存在：{ra}")
         print(f"[音色] 未找到 {ra} —— 退回纯文字描述，音色会逐句漂移")
-        print("        要锚定音色，先跑：python make_voice_ref.py <模型目录> --pick N\n")
+        print("        要锚定音色，请按语音参考指南准备 ref.wav 和同名 ref.txt\n")
         return None, None, "noref"
 
     rt = ref_text
@@ -413,33 +363,79 @@ def main() -> None:
     if not args.src.is_dir():
         raise SystemExit(f"文稿目录不存在: {args.src}")
 
-    items = discover(args.src)
+    try:
+        items = discover(args.src)
+        selected = select_episodes(items, args.only) if args.only else items
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
+    positions = {item["out"]: index for index, item in enumerate(items)}
     if args.chapter:
         want = args.chapter.zfill(2)
-        items = [i for i in items
-                 if i["chapter_dir"].startswith(f"第{want}章")
-                 or i["chapter_dir"].startswith(f"第{args.chapter}章")]
-    if args.only:
-        keys = [k.strip() for k in args.only.split(",") if k.strip()]
-        items = [i for i in items
-                 if any(i["num"].startswith(k) or i["num"] == k for k in keys)]
+        selected = [i for i in selected
+                    if i["chapter_dir"].startswith(f"第{want}章")
+                    or i["chapter_dir"].startswith(f"第{args.chapter}章")]
 
-    if not items:
+    if not selected:
         raise SystemExit("没有匹配到任何 txt 文稿，检查 --src / --chapter / --only")
+
+    manifest_path = args.out / "_manifest.json"
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if not isinstance(manifest, dict):
+            raise ValueError("清单应为 JSON 对象")
+    except FileNotFoundError:
+        manifest = {}
+    except ValueError:
+        print(f"  ! 清单无法读取，将根据文稿与单元缓存重建：{manifest_path}")
+        manifest = {}
+
+    ref_audio, ref_text, ref_tag = None, None, "noref"
+    if not args.no_ref and (not args.dry_run or (args.ref_audio or args.voice_dir / "ref.wav").is_file()):
+        ref_audio, ref_text, ref_tag = load_voice_ref(
+            args.voice_dir, args.ref_audio, args.ref_text
+        )
+
+    settings = vars(args).copy()
+    for key in ("src", "out", "chapter", "only", "limit", "force", "dry_run"):
+        settings.pop(key)
+    settings["reference"] = (ref_tag, ref_text)
+    settings["episode_lines"] = (INTRO_LINE, OUTRO_NEXT, OUTRO_END)
+    model_config = args.model / "config.json"
+    settings["model_config"] = (
+        hashlib.sha256(model_config.read_bytes()).hexdigest() if model_config.is_file() else None
+    )
+    model_revision = args.model / ".pipeline-revision"
+    settings["model_revision"] = (
+        model_revision.read_text(encoding="utf-8").strip() if model_revision.is_file() else ""
+    )
+    generation_revision = hashlib.sha256(
+        Path(__file__).read_bytes() + Path(__file__).with_name("batch_tts.py").read_bytes()
+    ).hexdigest()
+    settings["pipeline_revision"] = generation_revision
+    settings_key = json.dumps(settings, sort_keys=True, ensure_ascii=False, default=str)
 
     # 预读字数与完成状态
     plan = []
     total_cn = 0
     done_cnt = 0
-    for it in items:
-        _, cn = text_stats(it["src"])
+    for it in selected:
+        content, cn = text_stats(it["src"])
+        index = positions[it["out"]]
+        next_title = items[index + 1]["title"] if index + 1 < len(items) else ""
+        fingerprint = hashlib.sha256(
+            json.dumps([settings_key, content, it["title"], next_title],
+                       ensure_ascii=False).encode()
+        ).hexdigest()
+        previous = manifest.get(it["out"].as_posix()) or {}
         out_abs = args.out / it["out"]
-        done = (not args.force) and wav_ok(out_abs, 30.0)
+        done = (not args.force and isinstance(previous, dict)
+                and previous.get("fingerprint") == fingerprint and wav_ok(out_abs, 0.0))
         if done:
             done_cnt += 1
         else:
             total_cn += cn
-        plan.append({**it, "cn": cn, "done": done, "out_abs": out_abs})
+        plan.append({**it, "cn": cn, "done": done, "out_abs": out_abs,
+                     "text": content, "fingerprint": fingerprint})
 
     print("=" * 68)
     print(f"  文稿根目录 : {args.src}")
@@ -462,10 +458,11 @@ def main() -> None:
         print("\n全部已完成，无需再跑。要重跑请加 --force")
         return
 
-    # 全书内的位置，用于片头轮换和"下一篇预告"
-    pos = {str(p["out"]): i for i, p in enumerate(plan)}
+    # 恢复轮只针对失效的输出换种子，保留其他集的完成状态。
+    args.seed += int(os.environ.get("RECOVERY_SEED_OFFSET", "0"))
 
     # ---------- 加载模型（只加载一次） ----------
+    import torch
     from breeze_infer.runtime import (
         load_runtime,
         set_all_seeds,
@@ -510,26 +507,24 @@ def main() -> None:
             return 0.0
         return float((en - st).max()) / float(sr)
 
-    # ---- 参考音色：每句都拿同一段音频当锚点，否则模型每句都在重新"猜"一个人的声音 ----
-    ref_audio: Path | None = None
-    ref_text: str | None = None
-    ref_tag = "noref"
-    if not args.no_ref:
-        ref_audio, ref_text, ref_tag = load_voice_ref(
-            Path(args.voice_dir), args.ref_audio, args.ref_text
+    def cache_file(sentence: str, instr: str) -> Path:
+        identity = (
+            sentence, instr, args.cfg_scale, args.seed, ref_tag, ref_text,
+            args.temperature, args.top_p, args.cfg_ref, args.cfg_ins,
+            args.rep_penalty, str(args.model.resolve()), settings["model_config"],
+            settings["model_revision"], generation_revision, args.device, attn,
         )
-
-    def cache_file(sentence: str, instr: str | None = None) -> Path:
-        key = hashlib.md5(
-            f"{sentence}|{instr or args.instruction}|{args.cfg_scale}|{args.seed}"
-            f"|{ref_tag}|{args.temperature}|{args.top_p}"
-            f"|{args.cfg_ref}|{args.cfg_ins}".encode()
-        ).hexdigest()[:16]
+        key = hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode()).hexdigest()
         return cache_dir / f"{key}.wav"
 
     def read_cache(cf: Path) -> np.ndarray:
-        data, _ = sf.read(cf, dtype="float32")
-        return np.asarray(data, dtype=np.float32).squeeze()
+        try:
+            data, cache_sr = sf.read(cf, dtype="float32")
+        except (OSError, RuntimeError):
+            return None
+        if cache_sr != sr or data.ndim != 1 or not data.size or not np.isfinite(data).all():
+            return None
+        return data
 
     def write_cache(cf: Path, wav: np.ndarray) -> None:
         # 先写临时文件再改名：中途 Ctrl+C / 断线不会留下半截 wav 被下次当成有效缓存
@@ -568,7 +563,10 @@ def main() -> None:
         )
         if not isinstance(out, (list, tuple)):
             raise RuntimeError("批量生成返回的不是音频列表")
-        return [np.asarray(w, dtype=np.float32).squeeze() for w in out]
+        waves = [np.asarray(w, dtype=np.float32).squeeze() for w in out]
+        if any(w.ndim != 1 or not w.size or not np.isfinite(w).all() for w in waves):
+            raise RuntimeError("批量生成返回空音频、非单声道或无效样本")
+        return waves
 
     # 显存不够时自动降批，不改命令行参数
     state = {"batch": max(1, int(args.batch))}
@@ -590,8 +588,8 @@ def main() -> None:
         n_silent_cache = 0
         for i, (s, ins) in enumerate(items):
             cf = cache_file(s, ins)
-            if cf.exists():
-                w = read_cache(cf)
+            w = read_cache(cf) if cf.is_file() else None
+            if w is not None:
                 sil = longest_silence(w)
                 if sil > MAX_SIL:
                     # 缓存里就是坏片：不删也不删，直接当未命中重做，
@@ -717,7 +715,6 @@ def main() -> None:
     book_start = time.time()
     audio_total = 0.0
     finished = 0
-    manifest = []
     interrupted = False
 
     for idx, p in enumerate(todo, 1):
@@ -725,7 +722,7 @@ def main() -> None:
         print("=" * 68)
         print(head)
         try:
-            text, cn = text_stats(p["src"])
+            text, cn = p["text"], p["cn"]
             body_pairs = split_body_with_tone(
                 text, args.min_chars, args.max_chars,
                 sentence_only=args.sentence_only,
@@ -736,7 +733,7 @@ def main() -> None:
             # ---- 拼片头 / 片尾 ----
             cur_title = spoken_title(p["title"])
             body_cn = cn
-            i = pos.get(str(p["out"]), idx - 1)
+            i = positions[p["out"]]
             intro_paras: list[list[tuple[str, str]]] = []
             outro_paras: list[list[tuple[str, str]]] = []
             if not args.no_intro and INTRO_LINE.strip():
@@ -746,10 +743,10 @@ def main() -> None:
                                            sentence_only=args.sentence_only)
                 cn += len(re.findall(r"[\u4e00-\u9fff]", intro))
             if not args.no_outro and (OUTRO_NEXT.strip() or OUTRO_END.strip()):
-                if not args.no_preview and i + 1 < len(plan):
+                if not args.no_preview and i + 1 < len(items):
                     outro = OUTRO_NEXT.format(
                         title=cur_title,
-                        next_q=question_from_title(plan[i + 1]["title"]),
+                        next_q=question_from_title(items[i + 1]["title"]),
                     )
                 else:
                     outro = OUTRO_END.format(title=cur_title)
@@ -773,9 +770,8 @@ def main() -> None:
             paras = [sp for sp, _ in para_pairs]
 
             n_unit = sum(len(x) for x in paras)
-            if n_unit == 0:
-                print("  !! 空文稿，跳过")
-                continue
+            if not body_pairs:
+                raise ValueError("文稿没有可朗读的正文")
             unit_label = "段" if args.unit == "para" else "句"
             print(f"  {body_cn} 汉字正文 + 片头片尾，共 {n_unit} 个生成单元"
                   f"（{unit_label}级，平均 {cn // max(n_unit, 1)} 字/单元，"
@@ -845,8 +841,15 @@ def main() -> None:
             dur = len(audio) / sr
             el = time.time() - t_file
             audio_total += dur
+            key = p["out"].as_posix()
+            manifest[key] = {"file": key, "chars": cn, "seconds": round(dur, 1),
+                             "fingerprint": p["fingerprint"]}
+            temp_manifest = manifest_path.with_suffix(".json.tmp")
+            temp_manifest.write_text(
+                json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+            temp_manifest.replace(manifest_path)
             finished += 1
-            manifest.append({"file": str(p["out"]), "chars": cn, "seconds": round(dur, 1)})
             line = (f"{time.strftime('%H:%M:%S')} OK {p['out']} "
                     f"chars={cn} dur={dur / 60:.2f}min gen={el / 60:.2f}min "
                     f"rtf={el / max(dur, 1e-6):.2f}")
@@ -870,7 +873,6 @@ def main() -> None:
         except Exception as e:  # noqa: BLE001
             print(f"  !! 失败：{type(e).__name__}: {e}")
             if "out of memory" in str(e).lower():
-                import torch
                 torch.cuda.empty_cache()
                 print("  （已清显存缓存，建议降低 --cfg-scale 后重跑本篇）")
             with log_path.open("a", encoding="utf-8") as fh:
@@ -889,13 +891,10 @@ def main() -> None:
     print(f"  输出目录 {args.out}")
     print("=" * 68)
 
-    if manifest:
-        mp = args.out / "_manifest.json"
-        old = json.loads(mp.read_text(encoding="utf-8")) if mp.exists() else {}
-        for m in manifest:
-            old[m["file"]] = m
-        mp.write_text(json.dumps(old, ensure_ascii=False, indent=2), encoding="utf-8")
-        print(f"  清单已更新 {mp}")
+    if interrupted:
+        raise SystemExit(130)
+    if finished != len(todo):
+        raise SystemExit(f"合成未完成：{finished}/{len(todo)} 篇成功，请检查日志并重跑")
 
 
 if __name__ == "__main__":

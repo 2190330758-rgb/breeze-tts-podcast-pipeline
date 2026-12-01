@@ -36,6 +36,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import sys
 import time
@@ -43,7 +44,7 @@ from pathlib import Path
 
 import numpy as np
 import soundfile as sf
-import torch
+from session_config import update_session
 
 # 通用 demo 文本：有逗号也有句号，能听出停顿习惯；内容是平常说话的口气
 DEFAULT_TEXT = (
@@ -75,11 +76,13 @@ def md5_8(p: Path) -> str:
 
 
 def main() -> int:
+    project = Path(__file__).resolve().parent.parent
+    root = Path(os.environ.get("ROOT", project.parent))
     ap = argparse.ArgumentParser(description="生成音色试听小样（5~10 秒）")
     ap.add_argument("--model", type=Path, required=True, help="模型目录，如 ../breeze-tts-2")
-    ap.add_argument("--upstream", type=Path, default=Path("../breeze-tts"),
+    ap.add_argument("--upstream", type=Path, default=root / "breeze-tts",
                     help="上游代码目录（用于 import breeze_infer）")
-    ap.add_argument("--out", type=Path, default=Path("../voice/candidates"),
+    ap.add_argument("--out", type=Path, default=root / "voice" / "candidates",
                     help="候选输出根目录，会自动建时间戳子目录")
     ap.add_argument("--mode", choices=["describe", "mimic", "refine"], default="describe")
     ap.add_argument("--desc", default="", help="音色描述（describe 模式必填）")
@@ -90,7 +93,7 @@ def main() -> int:
     ap.add_argument("--tone", default="", help="语气/情绪，叠加在音色描述之后")
     ap.add_argument("--sample", type=Path, default=None, help="mimic 模式的样例音频")
     ap.add_argument("--sample-text", default="", help="mimic 模式样例音频里念的原文")
-    ap.add_argument("--ref", type=Path, default=Path("../voice/ref.wav"),
+    ap.add_argument("--ref", type=Path, default=root / "voice" / "ref.wav",
                     help="refine 模式的现有锚点")
     ap.add_argument("--ref-text", default="", help="refine 模式的锚点文本（留空读同名 .txt）")
     ap.add_argument("--text", default="", help="自定义 demo 文本")
@@ -102,7 +105,10 @@ def main() -> int:
     ap.add_argument("--top-p", type=float, default=0.9)
     ap.add_argument("--device", default="cuda")
     ap.add_argument("--attn", default="sdpa")
+    ap.add_argument("--no-write-session", action="store_true", help="试听时保留 session.env")
     args = ap.parse_args()
+    if args.count < 1:
+        ap.error("--count 至少为 1")
 
     if args.seconds < 3 or args.seconds > 20:
         print("! --seconds 建议 5~10；超出 3~20 会给模型过多或过少的生成空间")
@@ -154,18 +160,27 @@ def main() -> int:
         ref_audio = Path(args.ref).resolve()
         if not ref_audio.exists():
             raise SystemExit(f"! refine 模式找不到锚点：{ref_audio}")
-        ref_text = args.ref_text.strip() or ref_audio.with_suffix(".txt").read_text(encoding="utf-8").strip()
+        ref_text = args.ref_text.strip()
+        if not ref_text and ref_audio.with_suffix(".txt").is_file():
+            ref_text = ref_audio.with_suffix(".txt").read_text(encoding="utf-8-sig").strip()
+        if not ref_text:
+            raise SystemExit("! refine 模式需要与参考音频逐字匹配的文本")
     # describe 模式：无参考音频，纯靠 instruction
     if args.tone.strip():
         instruction = (instruction + "，" + args.tone.strip()).strip("，")
 
     # ---------- 3. 输出目录 ----------
-    stamp = time.strftime("%Y%m%d_%H%M%S")
+    stamp = time.strftime("%Y%m%d_%H%M%S") + f"_{time.time_ns() % 1000000:06d}"
     out_dir = Path(args.out) / stamp
-    out_dir.mkdir(parents=True, exist_ok=True)
+    out_dir.mkdir(parents=True, exist_ok=False)
 
     # ---------- 4. 加载模型 ----------
-    dev = args.device if (args.device != "cuda" or torch.cuda.is_available()) else "cpu"
+    import torch
+    from batch_tts import normalize_device, trim_edges
+
+    dev = normalize_device(args.device)
+    if dev.startswith("cuda") and not torch.cuda.is_available():
+        raise SystemExit("! CUDA 不可用。检查 PyTorch，或显式使用 --device cpu 试音。")
     print(f"[加载] device={dev}  model={model_dir}")
     if dev == "cpu":
         print("! 没有 GPU，CPU 生成一段 8 秒要几分钟。只建议用来验证流程是否通。")
@@ -226,7 +241,6 @@ def main() -> int:
         wav = out[0] if isinstance(out, (list, tuple)) else out
         wav = np.asarray(wav, dtype=np.float32).squeeze()
         # 首尾静音必须裁：留着会让模型以为"开口前先停半秒"
-        from batch_tts import trim_edges
         wav = trim_edges(wav, sr, head_keep=0.02, tail_keep=0.08)
 
         w = out_dir / f"c{i:02d}.wav"
@@ -253,43 +267,16 @@ def main() -> int:
     print("  「都太像配音了，要更随意，像跟人聊天」")
     print("  「音色可以，但我要它是男声、中低音」")
     print()
-    # 真的写进 config/session.env —— 否则全量用的是别的值，demo 白做
-    proj = Path(__file__).resolve().parent.parent
-    sess = proj / "config" / "session.env"
-    if not sess.exists():
-        ex = proj / "config" / "session.env.example"
-        if ex.exists():
-            sess.write_text(ex.read_text(encoding="utf-8"), encoding="utf-8")
-    if sess.exists():
-        kv = {"TEMP": str(args.temperature), "VOICE_SOURCE": args.mode}
+    if not args.no_write_session:
+        session = project / "config" / "session.env"
+        values = {"TEMP": str(args.temperature), "VOICE_SOURCE": args.mode}
         if not descs:
-            # 单方向：直接写；多方向时由 11_anchor_freeze.sh 按选中的候选写，
-            # 否则选了 c02 却把 c01 的描述写进去，音色方向会被拉错
-            kv["VOICE_DESC"] = args.desc.strip()
-            if args.tone.strip():
-                kv["TONE"] = args.tone.strip()
-        lines = sess.read_text(encoding="utf-8").splitlines()
-        for k, v in kv.items():
-            new = f'{k}="{v}"'
-            pat = re.compile(rf"^{k}=.*$")
-            for i, ln in enumerate(lines):
-                if pat.match(ln):
-                    lines[i] = new
-                    break
-            else:
-                lines.append(new)
-        sess.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        # 多方向（--desc-set）时 descs 非空、kv 里没有 VOICE_DESC，
-        # 直接取 kv['VOICE_DESC'] 会 KeyError，demo 明明跑完了却报失败。
-        if "VOICE_DESC" in kv:
-            print(f"已写入 {sess.relative_to(proj)}：TEMP={kv['TEMP']}，"
-                  f"VOICE_DESC=「{kv['VOICE_DESC'][:30]}…」")
-        else:
-            print(f"已写入 {sess.relative_to(proj)}：TEMP={kv['TEMP']}")
-            print("  音色描述暂不写回——多方向候选时按你选中的那个定（下一步固化会写）")
+            values.update(VOICE_DESC=args.desc.strip(), TONE=args.tone.strip())
+        update_session(session, values)
+        print(f"已更新 {session} 的试听参数。")
 
     print("选定了就跑固化（把这段变成正式锚点，并验证自举后音色没漂）：")
-    print(f"  bash scripts/11_anchor_freeze.sh {out_dir}/c02.wav")
+    print(f'  bash scripts/11_anchor_freeze.sh "{made[0]}"')
     print("=" * 66)
     return 0
 

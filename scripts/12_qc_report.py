@@ -22,7 +22,6 @@
 from __future__ import annotations
 
 import argparse
-import contextlib
 import csv
 import difflib
 import re
@@ -32,95 +31,19 @@ from pathlib import Path
 
 import numpy as np
 
+from audio_qc import longest_silence, read_wav, snr_db
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "patch"))
+from manuscripts import discover
+
 
 # ---------------- 基础读取 ----------------
-
-def read_wav(path: Path) -> tuple[np.ndarray, int]:
-    with contextlib.closing(wave.open(str(path))) as w:
-        n, sw, ch, sr = w.getnframes(), w.getsampwidth(), w.getnchannels(), w.getframerate()
-        raw = w.readframes(n)
-    if sw == 2:
-        a = np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768.0
-    elif sw == 4:
-        a = np.frombuffer(raw, dtype="<i4").astype(np.float32) / 2147483648.0
-    elif sw == 1:
-        a = (np.frombuffer(raw, dtype="<u1").astype(np.float32) - 128.0) / 128.0
-    else:
-        raise ValueError(f"不支持的采样位宽 {sw * 8}bit：{path}")
-    if ch > 1:
-        a = a.reshape(-1, ch).mean(axis=1)
-    return a, sr
-
-
-def frame_rms(x: np.ndarray, sr: int, win: float = 0.025, hop: float = 0.010) -> np.ndarray:
-    n, h = max(1, int(sr * win)), max(1, int(sr * hop))
-    if len(x) < n:
-        return np.array([float(np.sqrt(np.mean(x ** 2) + 1e-12))])
-    frames = np.lib.stride_tricks.sliding_window_view(x, n)[::h]
-    return np.sqrt(np.mean(frames.astype(np.float32) ** 2, axis=1) + 1e-12)
-
-
-def db(x):
-    return 20.0 * np.log10(np.maximum(x, 1e-10))
-
-
-# ---------------- 四项检测 ----------------
-
-def longest_silence(x: np.ndarray, sr: int, thresh_dbfs: float = -45.0) -> tuple[float, float]:
-    """返回 (最长静音秒数, 起始秒)。静音 = 帧 RMS 低于 thresh_dbfs。"""
-    r = frame_rms(x, sr)
-    quiet = db(r) < thresh_dbfs
-    best = cur = 0
-    best_start = cur_start = 0
-    for i, q in enumerate(quiet):
-        if q:
-            if cur == 0:
-                cur_start = i
-            cur += 1
-            if cur > best:
-                best, best_start = cur, cur_start
-        else:
-            cur = 0
-    hop = 0.010
-    return best * hop, best_start * hop
-
-
-def snr_db(x: np.ndarray, sr: int) -> float:
-    """语音电平（90 百分位）与噪底（10 百分位）之差。值越大越干净。"""
-    r = frame_rms(x, sr)
-    if len(r) < 10:
-        return 0.0
-    speech = float(np.percentile(r, 90))
-    noise = float(np.percentile(r, 10))
-    return float(db(speech) - db(noise))
-
 
 def char_count(s: str) -> int:
     """只数"会读出来的字"：汉字、字母、数字。标点空格和段首 【语气：...】 标记不算。"""
     s = re.sub(r"(?m)^\s*[【\[](?:语气|情绪)[：:][^】\]]+[】\]]\s*", "", s)
     return len(re.findall(r"[\u4e00-\u9fff]|[A-Za-z0-9]", s))
 
-
-def find_text_for(rel: Path, manuscript: Path) -> str | None:
-    """按 <章目录>/<集号>_<标题>.wav 去文稿目录找同名 .txt。
-
-    精确路径对不上时再退两步找，否则 chars=0 → ratio=0 → 整篇被跳过，
-    截断检查会静默失效（章目录名被 clean_dir_name 改过时就会这样）。
-    """
-    p = manuscript / rel.with_suffix(".txt")
-    if p.exists():
-        return p.read_text(encoding="utf-8", errors="replace")
-    hits = list(manuscript.rglob(rel.stem + ".txt"))
-    if hits:
-        return hits[0].read_text(encoding="utf-8", errors="replace")
-    num = rel.stem.split("_")[0]
-    hits = [q for q in manuscript.rglob("*.txt") if q.stem.split("_")[0] == num]
-    if len(hits) == 1:
-        return hits[0].read_text(encoding="utf-8", errors="replace")
-    return None
-
-
-# ---------------- 主流程 ----------------
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="成品质检：截断 / 静音 / 底噪 / 漏字")
@@ -147,22 +70,37 @@ def main() -> int:
     root = args.audio.resolve()
     if not root.exists():
         raise SystemExit(f"! 目录不存在：{root}")
-    files = [p for p in sorted(root.rglob("*.wav"))
-             if "_cache" not in p.parts and not p.name.endswith(".tmp.wav")]
+    items = discover(args.manuscript) if args.manuscript else []
+    if items:
+        files = [root / item["out"] for item in items]
+        text_paths = {item["out"]: item["src"] for item in items}
+    else:
+        files = [p for p in sorted(root.rglob("*.wav"))
+                 if p.is_file() and "_cache" not in p.relative_to(root).parts
+                 and not p.name.endswith(".tmp.wav")]
+        text_paths = {}
+    failed_read = []
     if not files:
         raise SystemExit(f"! {root} 下没有找到成品 wav（已排除 _cache 和 .tmp.wav）")
 
     rows = []
     for f in files:
         rel = f.relative_to(root)
-        x, sr = read_wav(f)
+        try:
+            x, sr = read_wav(f)
+            if not x.size:
+                raise ValueError("空音频")
+        except (OSError, ValueError, wave.Error, EOFError) as exc:
+            print(f"  ! {rel} 读取失败：{exc}")
+            failed_read.append(rel)
+            continue
         dur = len(x) / sr
         sil, sil_at = longest_silence(x, sr, args.silence_dbfs)
         snr = snr_db(x, sr)
 
-        text = find_text_for(rel, args.manuscript) if args.manuscript else None
+        text = text_paths[rel].read_text(encoding="utf-8-sig", errors="replace") if rel in text_paths else ""
         chars = char_count(text) if text else 0
-        expect = chars * args.sec_per_char if chars else 0.0
+        expect = chars * args.sec_per_char if chars >= 40 else 0.0
         ratio = (dur / expect) if expect > 0 else 0.0
 
         rows.append({
@@ -208,7 +146,7 @@ def main() -> int:
                         f"需要时 pip install faster-whisper，并在 GPU 机器上跑。")
             print("\n! " + asr_note)
         else:
-            if not args.manuscript:
+            if not text_paths:
                 asr_note = "跳过 ASR：需要 --manuscript 才能比对原文"
             else:
                 print(f"\n[ASR] 加载 {args.asr_model}（第一次会下载模型）…", flush=True)
@@ -218,7 +156,7 @@ def main() -> int:
                     p = root / r["rel"]
                     segs, _ = m.transcribe(str(p), language=args.asr_lang, vad_filter=False)
                     hyp = "".join(s.text for s in segs)
-                    text = find_text_for(Path(r["rel"]), args.manuscript) or ""
+                    text = text_paths[Path(r["rel"])].read_text(encoding="utf-8-sig", errors="replace")
                     text = re.sub(r"(?m)^\s*[【\[](?:语气|情绪)[：:][^】\]]+[】\]]\s*", "", text)
                     ref = re.sub(r"[^\u4e00-\u9fffA-Za-z0-9]", "", text)
                     hyp2 = re.sub(r"[^\u4e00-\u9fffA-Za-z0-9]", "", hyp)
@@ -268,6 +206,9 @@ def main() -> int:
     for r in rows:
         L.append("| `{}` | {:.1f}分 | {} | {:.1f}s | {:.1f}dB | {:.2f} |".format(
             r["rel"], r["dur"] / 60, r["chars"], r["sil"], r["snr"], r["ratio"]))
+    if failed_read:
+        L.extend(["", "## 缺失或无法读取的音频", "",
+                  *(f"- {rel.as_posix()}" for rel in failed_read)])
     if asr_note:
         L.append("")
         L.append("> " + asr_note)
@@ -295,7 +236,7 @@ def main() -> int:
                             for k, v in r.items() if k in w.fieldnames})
         print(f"  明细已写入 {args.csv}")
 
-    hard = len(bad_trunc) + len(bad_sil) + len(bad_cover)
+    hard = len(bad_trunc) + len(bad_sil) + len(bad_cover) + len(failed_read) + bool(args.asr and asr_note)
     if hard:
         print("\n  有硬伤，先别出包。修法：")
         print("   · 截断 → 查 references/03_坑位手册.md 的 P1/P2/P3")

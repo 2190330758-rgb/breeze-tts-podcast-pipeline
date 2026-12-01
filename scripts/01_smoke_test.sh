@@ -11,42 +11,31 @@
 # ============================================================
 set -euo pipefail
 
-HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-ROOT="${ROOT:-/root/autodl-tmp}"
-USE_SAMPLE=0
-[ "${1:-}" = "--use-sample" ] && USE_SAMPLE=1
+source "$(cd "$(dirname "$0")" && pwd)/common.sh"
+need_runtime
+lock_root
+link_config
+VOICE="$ROOT/voice"
+if [ "$#" -gt 0 ]; then
+  [ "$#" -eq 1 ] && [ "$1" = "--use-sample" ] || { echo "用法：bash scripts/01_smoke_test.sh [--use-sample]"; exit 2; }
+  VOICE="$ROOT/voice_smoke"
+  mkdir -p "$VOICE"
+  cp "$HERE/voice/ref.SAMPLE.wav" "$VOICE/ref.wav"
+  cp "$HERE/voice/ref.SAMPLE.txt" "$VOICE/ref.txt"
+  echo "本次使用独立试跑音色。"
+fi
 
 say() { echo; echo "--------------------------------------------------------------"; echo "  $*"; echo "--------------------------------------------------------------"; }
 
 # ---------- 1. 锚点 ----------
 say "1/4  检查音色锚点"
-if [ ! -f "$ROOT/voice/ref.wav" ] || [ ! -f "$ROOT/voice/ref.txt" ]; then
-  if [ "$USE_SAMPLE" -eq 1 ]; then
-    mkdir -p "$ROOT/voice"
-    cp -f "$HERE/voice/ref.SAMPLE.wav" "$ROOT/voice/ref.wav"
-    cp -f "$HERE/voice/ref.SAMPLE.txt" "$ROOT/voice/ref.txt"
-    echo "  ! 已复制仓库样本。注意：样本的音频与文本未逐字校验，"
-    echo "    这次跑只用来验证【流程能通】，音色和自然度不代表真实水平。"
-    echo "    正式使用请换成你自己的录音（见 voice/README-怎么换成你自己的音色.md）。"
-  else
-    cat <<EOF
-  !! 缺 $ROOT/voice/ref.wav 或 ref.txt
-
-  两个选择：
-    A) 用你自己的声音（推荐，3 分钟）
-       录音 ≥10 秒、24kHz、单声道、一句连贯的话
-       cd $ROOT/breeze-tts && python make_voice_ref.py ../<你的音频目录> --pick N
-       然后把与音频逐字对应的文本写进 voice/ref.txt
-
-    B) 先用样本把流程跑通（音色不是最终效果）
-       bash $HERE/scripts/01_smoke_test.sh --use-sample
-EOF
-    exit 1
-  fi
-fi
-echo "  锚点 md5 : $(md5sum "$ROOT/voice/ref.wav" | cut -c1-8)"
+[ -s "$VOICE/ref.wav" ] && [ -s "$VOICE/ref.txt" ] || {
+  echo "需要匹配的 ref.wav 与 ref.txt，也可传入 --use-sample 先试流程。"
+  exit 1
+}
+echo "  锚点 md5 : $(md5sum "$VOICE/ref.wav" | cut -c1-8)"
 printf '  锚点长度 : '
-python - "$ROOT/voice/ref.wav" <<'PY'
+python - "$VOICE/ref.wav" <<'PY'
 import contextlib, sys, wave
 with contextlib.closing(wave.open(sys.argv[1])) as w:
     print("%.2f 秒 / %d Hz / %d 声道" % (w.getnframes()/w.getframerate(),
@@ -65,17 +54,16 @@ if [ -n "$FIRST_TXT" ] && [ "${QUICK_SMOKE:-0}" != "1" ]; then
   python - "$FIRST_TXT" "$CH/00_试跑.txt" <<'PY'
 import sys, pathlib, re
 src, dst = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
-raw = src.read_text(encoding="utf-8", errors="replace").strip()
+raw = src.read_text(encoding="utf-8-sig").strip()
 paras = [p.strip() for p in re.split(r"\n\s*\n", raw) if p.strip() and not p.strip().startswith("#")]
-buf = []
-cnt = 0
-for p in paras:
-    buf.append(p)
-    cnt += len(p)
-    if cnt >= 520 and len(buf) >= 2:
-        break
-dst.write_text("\n\n".join(buf) + "\n", encoding="utf-8")
-print(f"  已从你的第一篇文稿（{src.name}）截取前 {len(buf)} 段（{cnt} 字，约 2~3 个单元，可测跨单元连贯性）")
+content = "\n\n".join(paras)
+cut = next((i + 1 for i in range(520, min(len(content), 650))
+            if content[i] in "。！？\n"), 600)
+content = content[:cut]
+if not content:
+    sys.exit(f"第一篇文稿为空：{src}")
+dst.write_text(content + "\n", encoding="utf-8")
+print(f"  使用 {src.name} 开头的 {len(content)} 字试听")
 PY
 else
   cp -f "$HERE/config/smoke.txt" "$CH/00_试跑.txt"
@@ -85,7 +73,8 @@ fi
 # ---------- 3. 合成 ----------
 say "3/4  合成（约 30~90 秒）"
 cd "$ROOT/breeze-tts"
-FORCE=1 SRC="../manuscript_smoke" OUTDIR="../audio_smoke" bash run.sh 0
+FORCE=1 ONLY="" SRC="$ROOT/manuscript_smoke" OUTDIR="$ROOT/audio_smoke" bash run.sh 0 --voice-dir "$VOICE"
+python "$HERE/scripts/04_scan_silence.py" "$ROOT/audio_smoke" --manuscript "$ROOT/manuscript_smoke"
 
 # ---------- 4. 结果 ----------
 say "4/4  结果"

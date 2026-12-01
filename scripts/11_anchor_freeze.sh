@@ -10,7 +10,7 @@
 #   所以固化后必须再用新锚点生成一段，让用户对比两句是不是同一个声音。
 #
 # 检查项：时长 4~20 秒 / 24kHz 附近 / 单声道 / 必须有同名 .txt（文本必须与音频严格对应）
-set -e
+set -euo pipefail
 
 CHOSEN="${1:-}"
 if [ -z "$CHOSEN" ] || [ ! -f "$CHOSEN" ]; then
@@ -19,9 +19,11 @@ if [ -z "$CHOSEN" ] || [ ! -f "$CHOSEN" ]; then
   exit 2
 fi
 
-PROJ="$(cd "$(dirname "$0")/.." && pwd)"
+source "$(cd "$(dirname "$0")" && pwd)/common.sh"
+PROJ="$HERE"
+lock_root
 # 实际锚点目录默认在仓库的上一级（与 patch/run.sh 里的 ../voice 保持一致）
-VDIR="${VOICE_DIR:-$(cd "$PROJ/.." && pwd)/voice}"
+VDIR="${VOICE_DIR:-$ROOT/voice}"
 mkdir -p "$VDIR"
 
 echo "=============================================="
@@ -31,7 +33,7 @@ echo "  目标 : $VDIR/ref.wav"
 echo "=============================================="
 
 # ---------- 1. 硬校验 ----------
-if [ ! -f "${CHOSEN%.wav}.txt" ]; then
+if [ ! -s "${CHOSEN%.wav}.txt" ]; then
   echo "! 缺少同名文本文件：${CHOSEN%.wav}.txt"
   echo "  锚点的音频和文本必须严格一一对应（音频里念什么字，txt 就写什么字），"
   echo "  否则模型会学到错误的音素对齐，音色会漂。"
@@ -78,34 +80,25 @@ if [ ! -f "$SESS" ]; then
   cp "$PROJ/config/session.env.example" "$SESS"
   echo "  已从 example 生成 config/session.env"
 fi
-python - "$SESS" "$MD5" "$CHOSEN" <<'PY'
-import re, sys, json, pathlib
-p, md5, chosen = pathlib.Path(sys.argv[1]), sys.argv[2], pathlib.Path(sys.argv[3])
-s = p.read_text(encoding="utf-8")
-if re.search(r'^REF_MD5=.*$', s, re.M):
-    s = re.sub(r'^REF_MD5=.*$', f'REF_MD5="{md5}"', s, flags=re.M)
-else:
-    s += f'\nREF_MD5="{md5}"\n'
-# 按"用户选中的那个候选"回写音色描述与语气
-meta_p = chosen.parent / "meta.json"
-if meta_p.exists():
-    try:
-        meta = json.loads(meta_p.read_text(encoding="utf-8"))
-        hit = next((c for c in meta.get("candidates", []) if c.get("id") == chosen.stem), None)
-        if hit and hit.get("desc"):
-            for k, v in (("VOICE_DESC", hit["desc"]), ("TONE", hit.get("tone") or "")):
-                if not v:
-                    continue
-                new = f'{k}="{v}"'
-                if re.search(rf"^{k}=.*$", s, re.M):
-                    s = re.sub(rf"^{k}=.*$", new, s, flags=re.M)
-                else:
-                    s += "\n" + new + "\n"
-            print(f"  session.env 已按 {chosen.stem} 回写 VOICE_DESC / TONE")
-    except Exception as e:
-        print(f"  ! 读 meta.json 失败（{type(e).__name__}），VOICE_DESC 保持原值")
-p.write_text(s, encoding="utf-8")
-print(f"  session.env 已记录 REF_MD5={md5}")
+python - "$PROJ" "$SESS" "$MD5" "$CHOSEN" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+project, session, chosen = map(Path, (sys.argv[1], sys.argv[2], sys.argv[4]))
+sys.path.insert(0, str(project / "scripts"))
+from session_config import update_session
+
+values = {"REF_MD5": sys.argv[3]}
+meta_file = chosen.parent / "meta.json"
+if meta_file.is_file():
+    meta = json.loads(meta_file.read_text(encoding="utf-8"))
+    hit = next((c for c in meta.get("candidates", []) if c["id"] == chosen.stem), None)
+    if hit:
+        values.update(VOICE_DESC=hit["desc"], TONE=hit["tone"],
+                      TEMP=str(meta["temperature"]), VOICE_SOURCE=meta["mode"])
+update_session(session, values)
+print(f"已更新 {session}（REF_MD5={values['REF_MD5']}）")
 PY
 
 # ---------- 5. 自举复检 ----------
@@ -113,8 +106,8 @@ echo
 echo "----------------------------------------------"
 echo "  自举复检：用新锚点再生成一段，确认没漂"
 echo "----------------------------------------------"
-MODEL="${MODEL:-$(cd "$PROJ/.." && pwd)/breeze-tts-2}"
-UP="${UPSTREAM:-$(cd "$PROJ/.." && pwd)/breeze-tts}"
+MODEL="${MODEL:-$ROOT/breeze-tts-2}"
+UP="${UPSTREAM:-$ROOT/breeze-tts}"
 if [ -d "$MODEL" ] && [ -d "$UP" ]; then
   # 复检必须用与全量相同的 instruction，否则"变了"分不清是锚点漂还是指令不同
   if [ -f "$SESS" ]; then . "$SESS"; fi
@@ -126,7 +119,7 @@ if [ -d "$MODEL" ] && [ -d "$UP" ]; then
     --mode refine --ref "$VDIR/ref.wav" \
     --desc "${VOICE_DESC:-}" --tone "${TONE:-}" \
     --temperature "${TEMP:-0.6}" \
-    --out "$VDIR/verify" --count 1 --seconds 8 2>&1 | tail -20
+    --out "$VDIR/verify" --count 1 --seconds 8 --no-write-session
   echo
   echo "把 verify/ 里这段和刚才选中的那段连着听："
   echo "  · 同一个声音 → 锚点可用，进入阶段 4（小样验证）"
@@ -138,11 +131,6 @@ fi
 
 echo
 echo "=============================================================="
-echo "  ⚠ 换了锚点 = 音色变了。已有的成品和缓存全部作废。"
-echo "  要全书重录，先清干净再跑："
-echo "    rm -rf ../audio_final ../wav_clean ../mp3"
-echo "  （只清某一个目录不够：缓存按文本+参数存，不看锚点，不清就会"
-echo "    命中旧音色的单元，跑完发现音色没变）"
-echo "=============================================================="
+echo "参考音色变化后，批量合成会按新参考重新生成。"
 echo
 echo "下一步：bash scripts/01_smoke_test.sh   （用正式切分跑一小段，听连贯性）"

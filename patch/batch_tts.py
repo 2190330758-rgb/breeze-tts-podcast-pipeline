@@ -31,13 +31,6 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 
-from breeze_infer.runtime import (
-    load_runtime,
-    set_all_seeds,
-    update_generation_config_for_breeze,
-)
-from breeze_infer.templates import get_template, prepare_inputs, select_template_name
-
 # ---------------- 标点级停顿 ----------------
 # 模型自己也会在标点处停顿，但时长不可控、偏短、且每次不一样。
 # 这里改为「把文本按标点切开，标点后插固定长度的静音」，停顿就完全可控。
@@ -121,12 +114,15 @@ def split_script(
     - 返回的文本保留原标点（TTS 需要标点判断语气），
       另带一个尾标点字段，用来决定后面插多长的静音
     """
+    if max_chars < 1:
+        raise ValueError("max_chars 必须大于 0")
     paragraphs = [p.strip() for p in re.split(r"\n\s*\n", text) if p.strip()]
     result: list[list[tuple[str, str]]] = []
 
     for para in paragraphs:
         if para.startswith("#"):
             continue
+        para = re.sub(r"(?<=[A-Za-z0-9])\n(?=[A-Za-z0-9])", " ", para)
         para = para.replace("\n", "")
         tokens = TOKEN_RE.findall(para)
 
@@ -146,22 +142,21 @@ def split_script(
         if buf.strip():
             pieces.append((buf.strip(), ""))
 
-        # 兜底：超长片段再按逗号硬切，防止单次生成过长
+        # 优先在标点处切，遇到无标点的长文也保证每个生成单元有上限。
         out: list[tuple[str, str]] = []
         for txt, punct in pieces:
-            if len(txt) <= max_chars:
-                out.append((txt, punct))
-                continue
-            cur = ""
-            for body, p in TOKEN_RE.findall(txt):
-                seg = body + p
-                if cur and len(cur) + len(seg) > max_chars:
-                    out.append((cur.strip(), p if p else ""))
-                    cur = seg
-                else:
-                    cur += seg
-            if cur.strip():
-                out.append((cur.strip(), punct))
+            while len(txt) > max_chars:
+                cut = max_chars
+                for index in range(max_chars - 1, max_chars // 2 - 1, -1):
+                    if txt[index] in MID_PUNCT or txt[index].isspace():
+                        cut = index + 1
+                        break
+                chunk = txt[:cut].strip()
+                if chunk:
+                    out.append((chunk, chunk[-1] if chunk[-1] in MID_PUNCT else ""))
+                txt = txt[cut:]
+            if txt.strip():
+                out.append((txt.strip(), punct))
 
         # 过短片段并入前一段，避免"好，"这种碎片单独送去合成导致语调发飘
         merged: list[tuple[str, str]] = []
@@ -170,7 +165,7 @@ def split_script(
                 continue
             # 极短片段（"又算了。"这种 4 个字）单独送去合成会语调发飘，
             # 并回前一段更连贯；标点沿用短片段自己的
-            if merged and len(txt) < 6:
+            if merged and len(txt) < 6 and len(merged[-1][0]) + len(txt) <= max_chars:
                 prev_txt, prev_punct = merged[-1]
                 merged[-1] = (prev_txt + txt, punct or prev_punct)
             else:
@@ -211,10 +206,11 @@ def merge_units(
     for group in groups:
         buf, punct = "", ""
         for sent, p in group:
-            if buf and len(buf) + len(sent) > max_chars:
+            sep = " " if buf and buf[-1].isascii() and sent[0].isascii() else ""
+            if buf and len(buf) + len(sep) + len(sent) > max_chars:
                 out.append([(buf, punct)])
-                buf = ""
-            buf += sent
+                buf, sep = "", ""
+            buf += sep + sent
             punct = p
         if buf:
             out.append([(buf, punct or "。")])
@@ -317,6 +313,13 @@ def main() -> None:
     else:
         attn = args.attn
     print(f"      attn_implementation={attn}", flush=True)
+    from breeze_infer.runtime import (
+        load_runtime,
+        set_all_seeds,
+        update_generation_config_for_breeze,
+    )
+    from breeze_infer.templates import get_template, prepare_inputs, select_template_name
+
     tokenizer, model, audio_tokenizer = load_runtime(
         args.model, device=args.device, attn_implementation=attn
     )

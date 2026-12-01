@@ -21,6 +21,8 @@ import argparse
 import sys
 from pathlib import Path
 
+from manuscripts import discover, select_episodes
+
 import numpy as np
 import soundfile as sf
 
@@ -54,15 +56,29 @@ def main() -> int:
                     help="报告里只列超过这个秒数的（默认 1.0）")
     ap.add_argument("--fix", action="store_true",
                     help="删除有问题的篇，重跑流水线即可补做（其余篇命中缓存）")
+    ap.add_argument("--manuscript", type=Path, help="只验收文稿对应的成品，并检查缺失")
+    ap.add_argument("--only", help="只扫描指定集号，需同时提供 --manuscript")
     args = ap.parse_args()
+    if args.only and not args.manuscript:
+        ap.error("--only 需要 --manuscript")
 
     root = Path(args.dir)
     if not root.exists():
         print(f"目录不存在：{root}")
         return 2
 
-    files = sorted(p for p in root.rglob("*.wav")
-                   if "_cache" not in p.relative_to(root).parts and p.is_file())
+    if args.manuscript:
+        try:
+            items = discover(args.manuscript)
+            if args.only:
+                items = select_episodes(items, args.only)
+        except (ValueError, OSError) as exc:
+            ap.error(str(exc))
+        files = [root / item["out"] for item in items]
+    else:
+        files = sorted(p for p in root.rglob("*.wav")
+                       if "_cache" not in p.relative_to(root).parts
+                       and not p.name.endswith(".tmp.wav") and p.is_file())
     if not files:
         print(f"{root} 里没有成品 wav")
         return 2
@@ -76,8 +92,11 @@ def main() -> int:
     for p in files:
         try:
             data, sr = sf.read(p, dtype="float32")
+            if not data.size or not np.isfinite(data).all():
+                raise ValueError("没有有效音频数据")
         except Exception as exc:
             print(f"{p.name:<52}{'读取失败':>9}  {exc}")
+            bad.append(p)
             continue
         sil, at = longest_silence(data, sr)
         dur = len(data) / float(sr)
@@ -103,11 +122,12 @@ def main() -> int:
         print("  ", p.relative_to(root).as_posix())
 
     if args.fix:
+        removed = 0
         for p in bad:
-            p.unlink()
-        print(f"\n已删除 {len(bad)} 个坏片。")
-        print("现在重跑流水线即可补做这几篇（其余篇走缓存，不重算）：")
-        print("  cd /root/autodl-tmp && bash breeze-tts/run_all.sh")
+            if p.is_file():
+                p.unlink()
+                removed += 1
+        print(f"\n已移除 {removed} 个坏片。重跑原命令即可补做。")
     else:
         print("\n确认无误后加 --fix 删掉它们，再重跑流水线补做。")
     return 1

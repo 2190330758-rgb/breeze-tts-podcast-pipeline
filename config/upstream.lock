@@ -1,16 +1,5 @@
-# ============================================================
-#  上游代码与权重的锁定版本
-#  首次跑通后，把 UPSTREAM_COMMIT 填上（cd breeze-tts && git rev-parse HEAD）
-#  这样别人复现时拿到的是同一份代码，不会被上游更新打乱
-# ============================================================
-
-UPSTREAM_REPO="https://github.com/breezeblue-ai/breeze-tts"
-UPSTREAM_COMMIT=""          # 留空 = 拉默认分支最新；建议跑通后回填具体 commit
-
-# 权重走 ModelScope（国内直连，不需要科学上网）
-WEIGHTS_BASE="https://modelscope.cn/models/BreezeBlue/Breeze-TTS-2/resolve/master"
-WEIGHTS_DIR="breeze-tts-2"  # 权重落盘目录名，run.sh 里硬编码了 ../breeze-tts-2
-
-# 运行时版本
-PYTHON_MIN="3.10"
-TORCH_IMAGE_HINT="PyTorch 2.6 + CUDA 12.4"
+# 官方推理代码与模型快照的固定版本。变更版本后先重跑最小试音。
+UPSTREAM_REPO="https://github.com/breezeblue-ai/breeze-tts.git"
+UPSTREAM_COMMIT="a43d19e718b322e1cb3b2aa66f6d37d7945f4b21"
+MODEL_REPO="BreezeBlue/Breeze-TTS-2"
+MODEL_REVISION="3e28c5151381a722f1d8661b4118c298caa77aa4"

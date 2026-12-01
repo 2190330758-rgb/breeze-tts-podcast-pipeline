@@ -45,3 +45,9 @@ __pycache__/
 
 # ---------- 例外：音色样本必须进仓库 ----------
 !voice/ref.SAMPLE.wav
+
+# 本地运行产物
+.publish-audit/
+voice_smoke/
+manuscript_smoke/
+.breeze-pipeline.lock

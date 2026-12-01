@@ -63,7 +63,7 @@ ARGS=(--src "${SRC:-../manuscript}" --out "$OUTDIR" --device cuda --cfg-scale 1 
 if [ "${UNIT_CHARS:-240}" -gt 0 ] 2>/dev/null; then
   ARGS+=(--unit-chars "$UNIT_CHARS")
 else
-  ARGS+=(--no-cross-para)
+  ARGS+=(--no-cross-para --unit-chars 0)
 fi
 if [ -n "$ONLY" ]; then
   ARGS+=(--only "$ONLY")
@@ -127,7 +127,7 @@ if [ -f "$ROOT/voice/ref.wav" ]; then
   echo "  音色锚点 : $(md5sum "$ROOT/voice/ref.wav" | cut -c1-8)  ($ROOT/voice/ref.wav${REF_MD5:+，config 记录 $REF_MD5})"
 else
   echo "  音色锚点 : 缺失！$ROOT/voice/ref.wav"
-  echo "             先跑 python make_voice_ref.py ../breeze-tts-2 --pick N，否则音色会逐句漂"
+  echo "             生产合成前请准备匹配的 ref.wav 与 ref.txt"
 fi
 if [ -n "$TONE" ]; then
   echo "  语气微调 : $TONE"
@@ -135,7 +135,7 @@ fi
 if [ -n "$INTRO_TONE" ]; then
   echo "  片头语气 : $INTRO_TONE"
 fi
-echo "  停顿     : 逗号 0.20s / 句号 0.48s / 单元间 ${PARA_GAP}s"
+echo "  停顿     : 逗号 ${COMMA_GAP}s / 句号 ${GAP}s / 单元间 ${PARA_GAP}s"
 echo "  收尾     : 每篇末尾补 ${TAIL}s 静音（片段首尾静音已裁齐）"
 echo "  批量合成 : 每批 $BATCH 个生成单元（显存不足会自动下调）"
 if [ "${UNIT_CHARS:-240}" -gt 0 ] 2>/dev/null; then
